@@ -31,6 +31,11 @@ struct ConversationView: View {
     }
 
     /// ── Transcript ────────────────────────────────────────────────────────────────
+    /// SwiftUI bubbles (chrome, placement, animations), with each ASSISTANT bubble's markdown
+    /// hosted in one selectable NSTextView (SelectableMessageView) so selection runs
+    /// continuously across the whole message — paragraphs, lists, code — instead of stopping
+    /// at every Text block. (A single-document transcript with drawn bubbles — selection
+    /// ACROSS messages — was tried 2026-10 and reverted: bubble fidelity won.)
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -38,7 +43,12 @@ struct ConversationView: View {
                     if state.messages.isEmpty {
                         emptyState
                     }
-                    ForEach(state.messages) { turn in row(turn) }
+                    ForEach(Array(state.messages.enumerated()), id: \.element.id) { i, turn in
+                        if let stamp = timeSeparator(before: i) {
+                            timeSeparatorView(stamp)
+                        }
+                        row(turn)
+                    }
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding(.horizontal, 18)
@@ -46,23 +56,86 @@ struct ConversationView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollContentBackground(.hidden)
-            .onChange(of: state.messages.count) { _, _ in scrollDown(proxy) }
-            .onChange(of: state.messages.last?.text) { _, _ in scrollDown(proxy) }
+            // Seen-marking rides the same hooks as auto-scroll: whatever lands while this
+            // transcript is visibly mounted has been read (clears the sidebar's unread dot).
+            .onChange(of: state.messages.count) { _, _ in scrollDown(proxy); state.markSeenCurrent() }
+            .onChange(of: state.messages.last?.text) { _, _ in scrollDown(proxy); state.markSeenCurrent() }
             // Opening the popover/window always lands on the LATEST message. Deferred a tick so the
             // list has laid out (an onAppear scroll on unmeasured content is a no-op), and unanimated —
             // it should simply open at the bottom, not visibly scroll there.
             .onAppear {
+                state.markSeenCurrent()
                 DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) }
             }
         }
     }
 
+    /// Gap (seconds) between messages beyond which a date/time separator is shown — iMessage-style.
+    private static let separatorGap: TimeInterval = 3600
+
+    /// The separator label to show ABOVE message `i`, or nil for none. Shown before the first
+    /// timestamped message (so an old conversation opens with its date on top) and whenever the
+    /// gap since the previous timestamped message exceeds `separatorGap`. Timestamps are the
+    /// send time of the message immediately below. Queued bubbles wait until they actually send.
+    private func timeSeparator(before i: Int) -> (day: String, time: String)? {
+        let turn = state.messages[i]
+        guard let at = turn.at, !turn.queued else { return nil }
+        let prev = state.messages[..<i].last(where: { $0.at != nil && !$0.queued })?.at
+        if let prev, at.timeIntervalSince(prev) < Self.separatorGap { return nil }
+        let cal = Calendar.current
+        let time = Self.timeFmt.string(from: at)
+        let day: String
+        if cal.isDateInToday(at) {
+            day = "Today"
+        } else if cal.isDateInYesterday(at) {
+            day = "Yesterday"
+        } else if let week = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: Date())), at >= week {
+            day = Self.weekdayFmt.string(from: at)
+        } else {
+            day = Self.dateFmt.string(from: at)
+        }
+        return (day, time)
+    }
+
+    private func timeSeparatorView(_ stamp: (day: String, time: String)) -> some View {
+        (Text(stamp.day).fontWeight(.semibold) + Text(" \(stamp.time)"))
+            .font(.system(size: 10.5))
+            .foregroundStyle(theme.textMuted.opacity(0.85))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+    }
+
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f
+    }()
+
+    private static let weekdayFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEE")
+        return f
+    }()
+
+    private static let dateFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        return f
+    }()
+
     @ViewBuilder private func row(_ turn: ChatTurn) -> some View {
         switch turn.role {
         case .user:
-            HStack { Spacer(minLength: 56); sentBubble(turn.text) }
+            HStack {
+                Spacer(minLength: 56)
+                if turn.queued {
+                    queuedBubble(turn.text)
+                } else {
+                    sentBubble(turn.text)
+                }
+            }
         case .assistant:
-            HStack { receivedBubble(MarkdownText(text: turn.text, theme: theme)); Spacer(minLength: 56) }
+            HStack { receivedBubble(SelectableMessageView(text: turn.text, theme: theme)); Spacer(minLength: 56) }
         case .typing:
             HStack { receivedBubble(TypingDots(color: theme.textMuted)); Spacer(minLength: 56) }
         case .action:
@@ -92,19 +165,26 @@ struct ConversationView: View {
     }
 
     private func collapsedActionPill(_ turn: ChatTurn) -> some View {
-        HStack(spacing: 5) {
+        // SAME footprint as the expanded card (340pt, centered, 14pt corners, trailing
+        // seconds + chevron) — expansion then animates pure HEIGHT instead of morphing
+        // between a leading content-hugging capsule and a centered card.
+        HStack(spacing: 6) {
             if let icon = turn.icon {
                 Image(systemName: icon).font(.system(size: 10, weight: .semibold))
             }
             Text(turn.text).font(.system(size: 11.5, weight: .medium)).lineLimit(2)
-            if turn.detail != nil {
+            Spacer(minLength: 8)
+            if let d = turn.detail {
+                Text(String(format: "%.1fs", d.seconds)).font(.system(size: 10))
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
             }
         }
         .foregroundStyle(theme.textMuted)
-        .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(theme.textMuted.opacity(0.12), in: Capsule(style: .continuous))
-        .contentShape(Capsule(style: .continuous))
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .frame(maxWidth: 340, alignment: .leading)
+        .background(theme.textMuted.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .center)
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture {
             guard turn.detail != nil else { return }
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { state.toggleExpanded(turn.id) }
@@ -281,12 +361,42 @@ struct ConversationView: View {
     }
 
     private func sentBubble(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: bodySize))
-            .foregroundStyle(.white)
-            .textSelection(.enabled)
+        // Same selectable text view as the assistant bubbles (SwiftUI Text can't style its
+        // selection highlight): white body, white selection wash on the accent fill — and
+        // triple-click-selects-the-message comes along for free.
+        SelectableMessageView(text: text, theme: theme, userStyle: true)
             .padding(.horizontal, 14).padding(.vertical, 9)
             .background(accent, in: bubbleShape(isUser: true))
+    }
+
+    /// A QUEUED message (sent while the model was still answering): the sent bubble, slightly
+    /// translucent, wearing an inset dashed ring whose dashes march around the border until
+    /// the run ends and the queue flushes — at which point it settles into a normal bubble.
+    private func queuedBubble(_ text: String) -> some View {
+        SelectableMessageView(text: text, theme: theme, userStyle: true)
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(accent.opacity(0.8), in: bubbleShape(isUser: true))
+            .overlay(QueuedRing(shape: bubbleShape(isUser: true)))
+    }
+
+    private struct QueuedRing: View {
+        let shape: UnevenRoundedRectangle
+        @State private var phase: CGFloat = 0
+        private static let dash: [CGFloat] = [5, 4]
+
+        var body: some View {
+            shape
+                .inset(by: 3)
+                .stroke(.white.opacity(0.85),
+                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round,
+                                           dash: Self.dash, dashPhase: phase))
+                .onAppear {
+                    // One full dash period per loop → a seamless, endless march.
+                    withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                        phase = -Self.dash.reduce(0, +)
+                    }
+                }
+        }
     }
 
     private func receivedBubble(_ content: some View) -> some View {
@@ -323,6 +433,13 @@ struct ConversationView: View {
                                  textColor: NSColor(theme.text),
                                  focusToken: state.focusInput,
                                  onSend: { state.send() },
+                                 onEscape: {
+                                     // Esc in the composer: stop the thinking run; queued
+                                     // messages go out immediately (stop() flushes them).
+                                     guard state.canStop else { return false }
+                                     state.stop()
+                                     return true
+                                 },
                                  onHeightChange: { h in
                                      if abs(h - editorHeight) > 0.5 {
                                          editorHeight = h
@@ -357,24 +474,39 @@ struct ConversationView: View {
 
     private var sendButton: some View {
         let empty = state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // Mid-run with TEXT typed → "send & queue" (the message joins the dashed-ring queue);
+        // mid-run with an empty box → Stop (which also flushes anything queued).
+        let queueMode = state.busy && !empty
         let disabled = !state.busy && empty
         return Button {
-            if state.busy {
+            if !empty {
+                state.send() // idle: send; busy: queue
+            } else if state.busy {
                 state.stop()
-            } else if !empty {
-                state.send()
             }
         } label: {
-            Image(systemName: state.busy ? "stop.fill" : "arrow.up")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: sendDiameter, height: sendDiameter)
-                .background(accent, in: Circle())
-                .opacity(disabled ? 0.4 : 1)
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: !state.busy || queueMode ? "arrow.up" : "stop.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: sendDiameter, height: sendDiameter)
+                    .background(accent, in: Circle())
+                    .opacity(disabled ? 0.4 : 1)
+                if queueMode { // the queue badge: stacked lines tucked into the circle's corner
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 6.5, weight: .heavy))
+                        .foregroundStyle(accent)
+                        .padding(2.5)
+                        .background(.white, in: Circle())
+                        .offset(x: 1.5, y: 1.5)
+                }
+            }
         }
         .buttonStyle(.bouncy)
         .disabled(disabled)
-        .help(state.busy ? "Stop" : "Send")
+        .help(queueMode ? "Send & queue (delivered when the current answer ends)"
+            : state.busy ? "Stop (queued messages send immediately)" : "Send")
         .animation(.easeInOut(duration: 0.12), value: state.busy)
+        .animation(.easeInOut(duration: 0.12), value: queueMode)
     }
 }
