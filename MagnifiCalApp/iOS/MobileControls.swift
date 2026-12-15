@@ -131,7 +131,7 @@ struct MobileCalendars: View {
                 }
                 Section("Calendar accounts") {
                     Button { showProviders = true } label: {
-                        Label("Google and Microsoft calendars", systemImage: "person.crop.circle.badge.plus")
+                        Label("Manage calendar accounts", systemImage: "person.crop.circle.badge.plus")
                     }
                     .accessibilityIdentifier("provider-accounts")
                     if engine.syncMonitor.externalStoreError {

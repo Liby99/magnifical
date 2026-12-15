@@ -19,6 +19,7 @@ extension CalendarEngine {
         }
         onRemoveExternalCalendar = { [weak self] id in
             guard let self, self.activeCalendarId == calendar, !self.cloudReadOnly else { return }
+            defer { self.syncMonitor.externalStoreError = self.externalMirrors.storageIssue }
             if let record = self.externalMirrors.remove(id) {
                 self.externalCopiesChanged()
                 self.onLocalChange?([record.name], [])
@@ -28,6 +29,7 @@ extension CalendarEngine {
     }
 
     func acceptExternalCalendar(_ snapshot: ExternalCalendarSnapshot) {
+        defer { syncMonitor.externalStoreError = externalMirrors.storageIssue }
         let resume = syncMonitor.resumingExternalCalendars.remove(snapshot.id) != nil
         guard !cloudReadOnly, let record = externalMirrors.publish(snapshot, resume: resume) else { return }
         externalCopiesChanged()

@@ -17,6 +17,7 @@ public struct ProviderAccount: Identifiable {
     public let calendars: [ProviderCalendar]
     public let selected: [String: String]
     fileprivate let clientID: String
+    fileprivate let generation: UUID
 }
 
 /// Keep the original provider revision and the target account fixed while a
@@ -50,6 +51,7 @@ public final class ProviderCalendarSession {
     @ObservationIgnored private var tokens: [String: ProviderTokens] = [:]
     @ObservationIgnored private var windows: [String: ProviderWindow] = [:]
     @ObservationIgnored private var loaded = false
+    @ObservationIgnored private var pendingRefresh = false
     @ObservationIgnored private var lastSource: (id: String, provider: CalendarProvider)?
 
     private var session: Session?
@@ -72,8 +74,15 @@ public final class ProviderCalendarSession {
             ProviderAccount(id: $0.id, label: $0.label, provider: $0.registration.provider,
                             calendars: lists[$0.id] ?? [],
                             selected: $0.selected.filter { engine?.externalCalendarRemoved(at: $0.key) == nil },
-                            clientID: $0.registration.clientID)
+                            clientID: $0.registration.clientID, generation: session.generation)
         }
+    }
+
+    /// Bind pending user confirmations and sheets to the original account and
+    /// MagnifiCal calendar. The same provider can be connected in several calendars.
+    public var contextID: UUID? {
+        guard let session, scope == session.scope else { return nil }
+        return session.generation
     }
 
     public var available: Bool {
@@ -83,6 +92,9 @@ public final class ProviderCalendarSession {
     public var unavailableReason: String? {
         guard !available else { return nil }
         guard let engine, !CalendarEngine.isDemoMode else { return "Provider accounts are disabled in this session." }
+        if engine.cloudReadOnly {
+            return "This copy of MagnifiCal is in view-only mode."
+        }
         switch engine.syncMonitor.account {
         case .resolving:
             return "Checking the iCloud account for this calendar. Accounts will appear when the check finishes."
@@ -98,7 +110,7 @@ public final class ProviderCalendarSession {
     }
 
     private var scope: String? {
-        guard let engine, let identity = engine.cloudAccountScope else { return nil }
+        guard let engine, !engine.cloudReadOnly, let identity = engine.cloudAccountScope else { return nil }
         if vault is ProviderKeychain, ProcessInfo.processInfo.environment["CC_DEMO_DATADIR"] != nil {
             return nil
         }
@@ -116,6 +128,7 @@ public final class ProviderCalendarSession {
         let target = scope
         if target != session?.scope {
             loaded = false
+            pendingRefresh = false
             lastSource = nil
             isBusy = false
             connections.removeAll()
@@ -135,8 +148,17 @@ public final class ProviderCalendarSession {
     }
 
     func scheduleRefresh() {
-        guard bind() != nil, !isBusy else { return }
-        Task { [weak self] in await self?.refresh() }
+        guard let target = bind() else { return }
+        if isBusy {
+            // A year change or foreground refresh can arrive during a long pull.
+            // Coalesce the requests and recompute coverage after it finishes.
+            pendingRefresh = true
+            return
+        }
+        Task { [weak self] in
+            guard let self, session == target else { return }
+            await refresh()
+        }
     }
 
     /// Serialize interactive operations and refresh-token rotation. An error must
@@ -149,6 +171,10 @@ public final class ProviderCalendarSession {
         defer {
             if session == target {
                 isBusy = false
+                if pendingRefresh {
+                    pendingRefresh = false
+                    scheduleRefresh()
+                }
             }
         }
         do {
@@ -210,11 +236,15 @@ public final class ProviderCalendarSession {
                         browser: (URL, String) async throws -> URL) async -> Bool {
         do {
             try await perform { target in
+                if let replacing, target.generation != replacing.generation {
+                    throw ProviderFailure.unavailable
+                }
                 let id = replacing?.clientID ?? clientID.trimmingCharacters(in: .whitespacesAndNewlines)
                 let attempt = try ProviderSignIn(.init(provider: provider, clientID: id))
                 let callback: URL
                 do { callback = try await browser(attempt.authorizationURL, attempt.redirect.scheme!) }
-                catch { throw ProviderFailure.cancelled }
+                catch is CancellationError { throw ProviderFailure.cancelled }
+                catch { throw ProviderFailure.callback }
                 try check(target)
                 let oauth = ProviderOAuth(transport: transport)
                 var (account, newTokens) = try await oauth.exchange(attempt, callback: callback)
@@ -225,7 +255,13 @@ public final class ProviderCalendarSession {
                 account.selected = connections.first(where: { $0.id == account.id })?.selected ?? [:]
                 try await put(account, for: target)
                 tokens[account.id] = newTokens
-                try await reload(account, for: target)
+                // Sign-in succeeded even if connectivity drops on the first list
+                // request. Return to the picker so Refresh can use the saved grant.
+                do { try await reload(account, for: target) }
+                catch {
+                    try check(target)
+                    diagnose(error, accountID: account.id)
+                }
             }
             return true
         } catch { return false }
@@ -300,13 +336,23 @@ public final class ProviderCalendarSession {
         if explicit {
             engine.resumeExternalCalendar(source.id)
         }
+        accept(snapshot)
+        // Do not advance a cursor after a failed atomic file write or if the
+        // display store declined the batch in favor of a newer remote copy.
+        guard engine.externalSnapshots.contains(where: {
+            $0.id == source.id && $0.receivedAt == snapshot.receivedAt
+        }) else {
+            throw engine.syncMonitor.externalStoreError ? ProviderFailure.storage : ProviderFailure.conflict
+        }
         windows[source.id] = window
         problems[source.id] = nil
-        accept(snapshot)
     }
 
-    public func select(_ source: ProviderCalendar) async {
+    public func select(_ source: ProviderCalendar, context: UUID? = nil) async {
         try? await perform { target in
+            if let context, context != target.generation {
+                throw ProviderFailure.unavailable
+            }
             guard var account = connections.first(where: { $0.id == source.accountID }),
                   lists[account.id]?.contains(source) == true else { throw ProviderFailure.unavailable }
             account.selected[source.id] = source.title
@@ -318,6 +364,7 @@ public final class ProviderCalendarSession {
 
     public func signOut(_ account: ProviderAccount) async {
         try? await perform { target in
+            guard account.generation == target.generation else { throw ProviderFailure.unavailable }
             try await store(connections.filter { $0.id != account.id }, for: target)
             tokens[account.id] = nil
             lists[account.id] = nil
@@ -331,8 +378,9 @@ public final class ProviderCalendarSession {
     }
 
     /// User-confirmed removal of the shared display copy. Never calls the provider.
-    public func remove(calendarID: String) async {
+    public func remove(calendarID: String, context: UUID) async {
         try? await perform { target in
+            guard context == target.generation else { throw ProviderFailure.unavailable }
             guard let engine, let remove = engine.onRemoveExternalCalendar else { throw ProviderFailure.unavailable }
             if var account = connections.first(where: { $0.selected[calendarID] != nil }) {
                 account.selected[calendarID] = nil
@@ -345,6 +393,9 @@ public final class ProviderCalendarSession {
             windows[calendarID] = nil
             problems[calendarID] = nil
             remove(calendarID)
+            if engine.externalSnapshots.contains(where: { $0.id == calendarID }) {
+                throw ProviderFailure.storage
+            }
         }
     }
 
@@ -381,6 +432,8 @@ public final class ProviderCalendarSession {
         for window in windows.values {
             if let event = window.events.values.first(where: { $0.row.id == id }) {
                 _ = try event.requireMutable(in: window.calendar)
+                guard let current = engine?.externalSnapshots.first(where: { $0.id == window.calendar.id }),
+                      current.events.contains(event.row) else { throw ProviderFailure.conflict }
                 return try edit(ProviderEventDraft(event), in: window.calendar)
             }
         }

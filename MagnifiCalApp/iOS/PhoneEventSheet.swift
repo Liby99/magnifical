@@ -15,6 +15,7 @@ struct PhoneEventSheet: View {
     @State private var problem: String?
     @State private var hasSaved = false
     @State private var providerEditor = false
+    @State private var inviting = false
 
     var body: some View {
         let _ = engine.noteEdits.gen
@@ -83,6 +84,11 @@ struct PhoneEventSheet: View {
                 }
                 if let local {
                     Divider()
+                    Button { inviting = true } label: {
+                        Label("Invite guests", systemImage: "envelope")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .accessibilityIdentifier("invite-guests")
                     Button(role: .destructive) { removing = local } label: {
                         Label("Delete", systemImage: "trash")
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -116,6 +122,9 @@ struct PhoneEventSheet: View {
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .sheet(isPresented: $inviting) {
+            InvitationComposer(engine: engine, boxID: boxId)
         }
         .sheet(isPresented: $providerEditor, onDismiss: {
             if !engine.itemExists(sourceId(of: boxId)) { dismiss() }

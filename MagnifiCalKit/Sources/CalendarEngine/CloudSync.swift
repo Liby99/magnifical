@@ -104,16 +104,6 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         super.init()
     }
 
-    /// Delete a calendar's CloudKit zone (and thus all its records) — called when the calendar is removed.
-    /// A direct database op (not via a CKSyncEngine) so it doesn't depend on a live sync for that calendar.
-    /// No-op / silent on the unentitled dev build or when signed out.
-    static func deleteZone(calendarId: String) {
-        guard isEntitled else { return }
-        let zoneID = CKRecordZone.ID(zoneName: calendarId, ownerName: CKCurrentUserDefaultName)
-        let db = CKContainer(identifier: containerID).privateCloudDatabase
-        db.delete(withRecordZoneID: zoneID) { _, _ in } // best-effort; server prunes the records
-    }
-
     /// True only when this binary is signed with the iCloud container entitlement.
     /// Reading it via SecTask is crash-safe (unlike constructing a CKContainer for a
     /// container the process isn't entitled to, which throws an uncatchable exception).

@@ -34,11 +34,11 @@ final class TouchViewportTests: XCTestCase {
         for width: CGFloat in [524, 580, 660, 715] {
             XCTAssertEqual(view(width, 850).weekDaysVisible, 5)
         }
-        for width: CGFloat in [716, 744, 768, 810, 820, 834, 1024, 1133, 1194, 1210, 1366, 1376] {
+        for width: CGFloat in [716, 744, 768, 810, 820, 834, 1024, 1032, 1133, 1194, 1210, 1366, 1376] {
             let vp = view(width, 850)
             XCTAssertEqual(vp.weekDaysVisible, 7)
-            XCTAssertGreaterThanOrEqual(yearDayW(vp), 32)
-            if width >= 1040 {
+            XCTAssertGreaterThanOrEqual(yearDayW(vp), 31.5)
+            if width >= 1024 {
                 XCTAssertEqual(yearQuarterMaxX(vp), 0, accuracy: 0.001)
             }
             if width < 820 {
@@ -92,6 +92,74 @@ final class TouchViewportTests: XCTestCase {
         XCTAssertTrue(e.yearQX.allSatisfy { abs($0) < 0.001 })
         e.setTouchViewport(view(0, 0))
         XCTAssertEqual(e.viewport, wide)
+    }
+
+    func testRotationThroughFullWidthRestoresEachStripAndHonorsLaterPans() {
+        let e = CalendarEngine()
+        let compact = view(440, 1010), full = view(1024, 1366)
+        e.setTouchViewport(compact)
+        let before: [CGFloat] = [0, 198, 806, yearQuarterMaxX(compact)]
+        e.yearQX = before
+        e.monthQX = 740
+        for vp in [view(720, 1010), full, view(820, 1010), compact] {
+            e.setTouchViewport(vp)
+        }
+        for q in before.indices {
+            XCTAssertEqual(e.yearQX[q], before[q], accuracy: 0.01)
+        }
+        XCTAssertEqual(e.monthQX, 740, accuracy: 0.01)
+        e.setMonthHScroll(260)
+        e.setYearQuarterScroll(1, 302)
+        e.setTouchViewport(full)
+        e.setTouchViewport(compact)
+        XCTAssertEqual(e.monthQX, 260, accuracy: 0.01)
+        XCTAssertEqual(e.yearQX[1], 302, accuracy: 0.01)
+    }
+
+    func testWideMonthRemembersTappedColumnWhenDashboardOpens() {
+        let e = CalendarEngine()
+        let compact = view(440, 1010), full = view(1032, 1376)
+        e.setTouchViewport(full)
+        e.focus = 5
+        e.carryQuarterIntoMonth(5, at: Layout.labelW + 24.5 * yearDayW(full))
+        e.carryMonthIntoQuarter()
+        e.setTouchViewport(compact)
+        let target = 24.5 * yearDayW(compact) - (compact.w - Layout.labelW) / 2
+        XCTAssertEqual(e.monthQX, target, accuracy: 0.01)
+        XCTAssertEqual(e.yearQX[1], target, accuracy: 0.01)
+    }
+
+    func testInsetsStayContinuousDuringFreeformResize() {
+        for width in 490 ... 710 {
+            let a = view(CGFloat(width), 620)
+            let b = view(CGFloat(width + 1), 620)
+            XCTAssertLessThan(abs(a.yearTop - b.yearTop), 1)
+        }
+        for height in 440 ... 630 {
+            let a = view(440, CGFloat(height))
+            let b = view(440, CGFloat(height + 1))
+            XCTAssertLessThan(abs(a.topPad - b.topPad), 1)
+        }
+    }
+
+    func testCurrentDateUsesDestinationYearAndResetsHorizontalMonthScroll() throws {
+        let narrow = view(440, 820)
+        for width: CGFloat in [440, 600, 834] {
+            let e = CalendarEngine()
+            e.setTouchViewport(view(width, 820))
+            e.year = 2026
+            e.z = 3
+            e.now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2028, month: 2, day: 29, hour: 12)))
+            e.goToCurrent("week")
+            let target = CGFloat(firstDOW(2028, 1) + 28) + 0.5
+            XCTAssertTrue(e.week * 7 < target && target < e.week * 7 + e.viewport.weekDaysVisible)
+            XCTAssertEqual(e.chrome.level, 2)
+            e.setTouchViewport(narrow)
+            e.monthQX = 0
+            e.goToCurrent("month")
+            XCTAssertEqual(e.chrome.level, 1)
+            XCTAssertEqual(e.monthQX, yearQuarterMaxX(narrow), accuracy: 0.01)
+        }
     }
 
     func testDriverAndWeekBoundsAgreeAcrossAllMonthShapes() {

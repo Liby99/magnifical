@@ -71,6 +71,16 @@ final class ProviderClientTests: XCTestCase {
         [provider == .google ? "items" : "value": events]
     }
 
+    func finalPage(_ provider: CalendarProvider, _ events: [Object]) -> Object {
+        var result = page(provider, events)
+        if provider == .google {
+            result["nextSyncToken"] = "end"
+        } else {
+            result["@odata.deltaLink"] = graphRoot + "$deltatoken=end"
+        }
+        return result
+    }
+
     func testProvidersPageCalendarListPreservePermissionsAndEscapeOpaqueIDs() async throws {
         for provider in CalendarProvider.allCases {
             var second = rights(provider, writable: false)
@@ -86,7 +96,7 @@ final class ProviderClientTests: XCTestCase {
             let fixture = try ProviderFixture([
                 (200, first),
                 (200, page(provider, [second])),
-                (200, page(provider, [])),
+                (200, provider == .google ? finalPage(provider, []) : page(provider, [])),
             ])
             let client = fixture.client(provider)
             let calendars = try await client.calendars(accountID: calendar.accountID)
@@ -223,7 +233,7 @@ final class ProviderClientTests: XCTestCase {
     func testConditionalWritesAreScopedToTheOccurrenceAndPatchOnlyChangedFields() async throws {
         for provider in CalendarProvider.allCases {
             let item = event(provider)
-            let fixture = try ProviderFixture([(200, page(provider, [item])), (200, rights(provider)), (200, item),
+            let fixture = try ProviderFixture([(200, finalPage(provider, [item])), (200, rights(provider)), (200, item),
                                                (200, item), (200, rights(provider)), (200, item), (204, [:])])
             let client = fixture.client(provider)
             let window = try await client.fetch(calendar, in: range)
@@ -259,7 +269,7 @@ final class ProviderClientTests: XCTestCase {
                 if reason == .conflict {
                     current = event(provider, version: "\"v2\"")
                 }
-                let fixture = try ProviderFixture([(200, page(provider, [initial])),
+                let fixture = try ProviderFixture([(200, finalPage(provider, [initial])),
                                                    (200, rights(provider, writable: reason != .readOnly)), (
                                                        200,
                                                        current
@@ -292,5 +302,149 @@ final class ProviderClientTests: XCTestCase {
         draft.setAllDay(true, zone: zone)
         XCTAssertEqual(draft.start, try ProviderDates.day("2026-11-01"))
         XCTAssertEqual(draft.end, try ProviderDates.day("2026-11-03"))
+    }
+}
+
+extension ProviderClientTests {
+    func testMovedExceptionKeepsIdentityWhenTheProviderReplacesItsWriteID() async throws {
+        for provider in CalendarProvider.allCases {
+            var initial = event(provider, id: "original")
+            if provider == .google {
+                initial["originalStartTime"] = ["dateTime": "2026-03-08T01:30:00-05:00"]
+            } else {
+                initial["seriesMasterId"] = "master"
+                initial["originalStart"] = "2026-03-08T06:30:00Z"
+                initial["type"] = "occurrence"
+            }
+            var moved = initial
+            moved["id"] = "exception"
+            moved["start"] = ["dateTime": "2026-03-09T12:30:00Z"]
+            moved["end"] = ["dateTime": "2026-03-09T14:30:00Z"]
+            if provider == .google {
+                moved["originalStartTime"] = ["dateTime": "2026-03-08T06:30:00Z"]
+            } else {
+                moved["type"] = "exception"
+            }
+            let deletion: Object = provider == .google ? ["id": "original", "status": "cancelled"] :
+                ["id": "original", "@removed": ["reason": "deleted"]]
+            let fixture = try ProviderFixture([(200, finalPage(provider, [initial])),
+                                               (200, finalPage(provider, [moved, deletion]))])
+            let client = fixture.client(provider)
+            let first = try await client.fetch(calendar, in: range)
+            let next = try await client.fetch(calendar, in: range, previous: first)
+            XCTAssertEqual(next.events.count, 1)
+            let old = try XCTUnwrap(first.events["original"])
+            let change = try XCTUnwrap(next.events["exception"])
+            XCTAssertEqual(old.row.boxID, change.row.boxID)
+            XCTAssertNotEqual(old.row.start, change.row.start)
+        }
+    }
+
+    func testIncompleteFinalPageAndMalformedDatesAreRejected() async throws {
+        for provider in CalendarProvider.allCases {
+            let fixture = try ProviderFixture([(200, page(provider, []))])
+            do {
+                _ = try await fixture.client(provider).fetch(calendar, in: range)
+                XCTFail("A missing change token was accepted")
+            } catch { XCTAssertEqual(error as? ProviderFailure, .incomplete) }
+        }
+        for invalid in ["2026-02-30T09:00:00Z", "2026-05-30T09:00:00Zextra", "2026-05-30T09:00:00",
+                        "2026-05-30T29:00:00Z", "2026-05-30T09:00:00+07:99"] {
+            XCTAssertThrowsError(try ProviderDates.instant(invalid), invalid)
+        }
+        var mixed = event(.google)
+        mixed["end"] = ["date": "2026-03-09"]
+        let fixture = try ProviderFixture([(200, finalPage(.google, [mixed]))])
+        do {
+            _ = try await fixture.client(.google).fetch(calendar, in: range)
+            XCTFail("Mixed event dates accepted")
+        } catch { XCTAssertEqual(error as? ProviderFailure, .incomplete) }
+    }
+
+    func testGoogleTimeTypeConversionClearsIncompatibleNestedFields() async throws {
+        for allDay in [false, true] {
+            var item = event(.google)
+            if allDay {
+                item["start"] = ["date": "2026-03-08"]
+                item["end"] = ["date": "2026-03-09"]
+            }
+            let fixture = try ProviderFixture([(200, finalPage(.google, [item])), (200, rights(.google)), (200, item),
+                                               (200, ["id": "item"])])
+            let client = fixture.client(.google)
+            let window = try await client.fetch(calendar, in: range)
+            var draft = try ProviderEventDraft(XCTUnwrap(window.events["item"]))
+            draft.setAllDay(!allDay, zone: .gmt)
+            try await client.save(draft, in: calendar)
+            let calls = await fixture.calls
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls.last?.httpBody)) as? Object)
+            for key in ["start", "end"] {
+                let stamp = try XCTUnwrap(fields[key] as? Object)
+                XCTAssertTrue(stamp[allDay ? "date" : "dateTime"] is NSNull)
+                XCTAssertNotNil(stamp[allDay ? "dateTime" : "date"] as? String)
+            }
+        }
+    }
+
+    func testConcurrentProviderChangeAfterPreflightIsReportedAsConflict() async throws {
+        for provider in CalendarProvider.allCases {
+            let item = event(provider, version: provider == .google ? "\"version\"" : "W/\"version\"")
+            let fixture = try ProviderFixture([(200, finalPage(provider, [item])), (200, rights(provider)),
+                                               (200, item), (412, ["error": "private fixture detail"])])
+            let client = fixture.client(provider)
+            let window = try await client.fetch(calendar, in: range)
+            let draft = try ProviderEventDraft(XCTUnwrap(window.events["item"]))
+            do {
+                try await client.save(draft, in: calendar, deleting: true)
+                XCTFail("Lost edit conflict")
+            } catch {
+                XCTAssertEqual(error as? ProviderFailure, .conflict)
+                XCTAssertFalse(error.localizedDescription.contains("private fixture detail"))
+            }
+            let requests = await fixture.calls
+            XCTAssertEqual(requests.filter { $0.httpMethod == "DELETE" }.count, 1)
+        }
+    }
+
+    func testInvalidVersionsAndAmbiguousGuestsCannotBeWritten() async throws {
+        for version in ["*", "W/*", "\"other\", \"revision\"", "tag", "\"unsafe\r\nheader\""] {
+            let fixture = try ProviderFixture([(200, finalPage(.google, [event(.google, version: version)]))])
+            let window = try await fixture.client(.google).fetch(calendar, in: range)
+            let row = try XCTUnwrap(window.events["item"])
+            XCTAssertThrowsError(try row.requireMutable(in: calendar), version)
+        }
+        for provider in CalendarProvider.allCases {
+            var item = event(provider)
+            item["attendees"] = "unparseable"
+            let fixture = try ProviderFixture([(200, finalPage(provider, [item]))])
+            let window = try await fixture.client(provider).fetch(calendar, in: range)
+            XCTAssertEqual(window.events["item"]?.restriction, .meeting)
+        }
+    }
+
+    func testQuotaAndPermissionFailuresHaveDistinctMessages() async throws {
+        let quota: Object = ["error": ["errors": [["reason": "userRateLimitExceeded"]]]]
+        let cases: [(Int, Object, ProviderFailure)] = [(403, quota, .busy), (403, [:], .noAccess),
+                                                       (429, [:], .busy), (401, [:], .reconnect)]
+        for (status, body, expected) in cases {
+            let fixture = try ProviderFixture([(status, body)])
+            do {
+                _ = try await fixture.client(.google).fetch(calendar, in: range)
+                XCTFail("Unexpected success")
+            } catch { XCTAssertEqual(error as? ProviderFailure, expected) }
+        }
+    }
+
+    func testGraphNonDefaultCalendarReplacesWindowAndNeverUsesDefaultDelta() async throws {
+        let other = ProviderCalendar(accountID: calendar.accountID, sourceID: "secondary", title: "Other",
+                                     canEdit: false, isDefault: false)
+        let fixture = try ProviderFixture([(200, page(.microsoft, [event(.microsoft)])), (200, page(.microsoft, []))])
+        let client = fixture.client(.microsoft)
+        let first = try await client.fetch(other, in: range)
+        XCTAssertNil(first.cursor)
+        XCTAssertEqual(first.events.count, 1)
+        let next = try await client.fetch(other, in: range, previous: first)
+        XCTAssertTrue(next.events.isEmpty)
+        let calls = await fixture.calls
+        XCTAssertTrue(calls.allSatisfy { $0.url?.path == "/v1.0/me/calendars/secondary/calendarView" })
     }
 }

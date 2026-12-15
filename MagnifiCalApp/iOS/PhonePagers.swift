@@ -282,7 +282,9 @@ private struct PhoneMonthDriver: View {
         }
         // A boundary flip changed year+focus without leaving month view — land on the new focus.
         .onChange(of: engine.chrome.monthResync) { _, _ in
-            pos.scrollTo(y: CGFloat(engine.focus) * pageH)
+            let target = CGFloat(engine.focus) * pageH
+            pendingRestore = target
+            pos.scrollTo(y: target)
         }
     }
 }
@@ -333,6 +335,11 @@ private struct MonthHStrip: View {
         .onAppear {
             // The engine seeded monthQX from the tapped month's quarter offset (navigate) —
             // land the driver there so the first touch doesn't jump the columns.
+            pendingRestore = engine.monthQX
+            pos.scrollTo(x: engine.monthQX)
+        }
+        .onChange(of: engine.chrome.monthResync) { _, _ in
+            // “Go to current month” can move the grid without remounting this driver.
             pendingRestore = engine.monthQX
             pos.scrollTo(x: engine.monthQX)
         }

@@ -50,8 +50,13 @@ struct ProviderOccurrence: Sendable {
         if let restriction {
             throw restriction
         }
-        guard let version, !version.isEmpty, !version.contains("\r"), !version.contains("\n"),
-              version != "*" else { throw ProviderFailure.missingVersion }
+        // A single strong Google or weak Graph entity tag. An unquoted wildcard
+        // or a list would permit updating a different revision.
+        guard let version else { throw ProviderFailure.missingVersion }
+        let tag = version.dropFirst(version.hasPrefix("W/") ? 2 : 0)
+        guard tag.count > 2, tag.first == "\"", tag.last == "\"",
+              tag.dropFirst().dropLast().utf8.allSatisfy({ $0 == 33 || (35 ... 126).contains($0) })
+        else { throw ProviderFailure.missingVersion }
         return version
     }
 }
@@ -70,12 +75,15 @@ struct ProviderWindow: Sendable {
     }
 
     func snapshot(provider: CalendarProvider, receivedAt: Date) -> ExternalCalendarSnapshot {
-        ExternalCalendarSnapshot(provider: provider.snapshotProvider, accountID: calendar.accountID,
-                                 calendarID: calendar.id, title: calendar.title, receivedAt: receivedAt,
-                                 from: range.lowerBound, to: range.upperBound,
-                                 events: events.values.map(\.row).sorted {
-                                     $0.start != $1.start ? $0.start < $1.start : $0.id < $1.id
-                                 })
+        // A provider can repeat its raw calendar ID as the default title.
+        let repeatsID = calendar.title.caseInsensitiveCompare(calendar.sourceID) == .orderedSame
+        let title = repeatsID ? provider.title : calendar.title
+        return ExternalCalendarSnapshot(provider: provider.snapshotProvider, accountID: calendar.accountID,
+                                        calendarID: calendar.id, title: title, receivedAt: receivedAt,
+                                        from: range.lowerBound, to: range.upperBound,
+                                        events: events.values.map(\.row).sorted {
+                                            $0.start != $1.start ? $0.start < $1.start : $0.id < $1.id
+                                        })
     }
 }
 
@@ -132,7 +140,7 @@ public struct ProviderEventDraft: Identifiable, Sendable {
 enum ProviderFailure: Error, LocalizedError, Equatable {
     case readOnly, meeting, specialEvent, missingVersion, conflict, reconnect, noAccess
     case invalidResponse, incomplete, gone, busy, offline, uncertain, invalidEvent
-    case configuration, keychain, entitlement, cancelled, callback, consent, accountMismatch, unavailable
+    case storage, configuration, keychain, entitlement, cancelled, callback, consent, accountMismatch, unavailable
 
     var errorDescription: String? {
         switch self {
@@ -150,6 +158,7 @@ enum ProviderFailure: Error, LocalizedError, Equatable {
         case .offline: "Couldn’t reach the calendar service. Check your connection and refresh."
         case .uncertain: "The calendar service didn’t confirm your change. Refresh before trying again."
         case .invalidEvent: "Check the event title, start and end."
+        case .storage: "Couldn’t save the display copy. Check available storage and refresh."
         case .configuration: "Enter a public client ID registered for this app."
         case .keychain: "Couldn’t access the device Keychain. Unlock your device and try again."
         case .entitlement: "This build lacks Keychain access. Install a signed build to connect calendar accounts."
@@ -183,7 +192,17 @@ enum ProviderDates {
         return date
     }
 
+    /// Foundation's ISO parser accepts a valid prefix and normalizes e.g. Feb 30
+    /// into March. A malformed provider row must fail the page, never move a meeting.
+    private static let timestamp = try! NSRegularExpression(
+        pattern: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\z"#
+    )
+
     static func instant(_ string: String) throws -> Date {
+        guard (20 ... 35).contains(string.utf8.count),
+              timestamp.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)) != nil
+        else { throw ProviderFailure.invalidResponse }
+        _ = try day(String(string.prefix(10)))
         let format = Date.ISO8601FormatStyle(includingFractionalSeconds: string.contains("."))
         guard let date = try? format.parse(string) else { throw ProviderFailure.invalidResponse }
         return date

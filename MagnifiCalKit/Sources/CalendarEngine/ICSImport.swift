@@ -43,7 +43,7 @@ public enum ICSImport {
                                            startDay: seg.startDay, endDay: seg.endDay, title: title, color: color))
                     rich[id] = importedRich(notes)
                 }
-            } else if let e = ve.effectiveEnd, ymd(e) != ymd(s) {
+            } else if let e = ve.effectiveEnd, wcHourSpan(from: s, to: e) > 24 {
                 // Multi-day timed → promoted to an all-day band over the span (normalize.ts).
                 for seg in bandSegments(from: s, to: e) {
                     let id = "ics-\(UUID().uuidString)"
@@ -52,11 +52,11 @@ public enum ICSImport {
                     rich[id] = importedRich(notes)
                 }
             } else {
-                // Single-day timed event.
+                // A short overnight event remains timed, even across a year boundary.
                 let e = ve.effectiveEnd ?? s
                 let id = "ics-\(UUID().uuidString)"
                 events.append(TimedEvent(id: id, year: s.year, month: s.month - 1, day: s.day, // WC month is 1-based
-                                         startHour: hourOf(s), endHour: max(hourOf(s), hourOf(e)),
+                                         startHour: hourOf(s), endHour: hourOf(s) + max(0, wcHourSpan(from: s, to: e)),
                                          title: title, color: color,
                                          anchorTz: DeadlineTZ.concrete("auto"))) // parsed into device-local wall-clock
                 rich[id] = importedRich(notes)
@@ -123,6 +123,18 @@ public enum ICSImport {
         var effectiveEnd: WC? {
             end ?? start.flatMap { s in durationMinutes.map { addMinutes(s, $0) } }
         }
+    }
+
+    /// Reject login pages and truncated responses before replacing a good
+    /// subscription with an apparently empty or partial calendar.
+    static func completeFeed(_ text: String) -> Bool {
+        let lines = unfold(text).filter { !$0.isEmpty }.map { $0.uppercased() }
+        guard lines.first?.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}")) == "BEGIN:VCALENDAR",
+              lines.last == "END:VCALENDAR" else { return false }
+        let count = lines.lazy.filter { $0 == "BEGIN:VEVENT" }.count
+        guard count == lines.lazy.filter({ $0 == "END:VEVENT" }).count else { return false }
+        let events = vevents(in: text)
+        return events.count == count && events.allSatisfy { $0.start != nil || $0.status == "CANCELLED" }
     }
 
     private static func vevents(in text: String) -> [VEvent] {
@@ -754,7 +766,7 @@ public enum ICSImport {
                 } else {
                     let dur = ve.effectiveEnd.map { max(0.25, wcHourSpan(from: s, to: $0)) } ?? 1
                     events.append(TimedEvent(id: series + suffix, year: w.year, month: w.month - 1, day: w.day,
-                                             startHour: hourOf(w), endHour: min(24, hourOf(w) + dur),
+                                             startHour: hourOf(w), endHour: hourOf(w) + min(24, dur),
                                              title: title, color: "default",
                                              anchorTz: DeadlineTZ.concrete("auto")))
                 }

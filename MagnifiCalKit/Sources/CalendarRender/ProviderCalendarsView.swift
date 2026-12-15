@@ -15,6 +15,7 @@ public struct ProviderCalendarsView: View {
     @State private var create: ProviderEventEdit?
     @State private var addProvider: CalendarProvider?
     @State private var prompt: Prompt?
+    @State private var confirmationContext: UUID?
     @State private var editorError: String?
 
     public init(engine: CalendarEngine) {
@@ -51,6 +52,13 @@ public struct ProviderCalendarsView: View {
         }
         .tint(Theme.accent)
         .task { await session.refresh() }
+        .onChange(of: session.contextID) { old, _ in
+            guard old != nil else { return }
+            prompt = nil
+            create = nil
+            addProvider = nil
+            editorError = nil
+        }
         .sheet(item: $create) { edit in
             ProviderEventEditor(engine: engine, edit: edit)
         }
@@ -61,10 +69,11 @@ public struct ProviderCalendarsView: View {
         }),
         presenting: prompt) { value in
             Button(value.action, role: value.isDestructive ? .destructive : nil) {
+                guard let context = confirmationContext else { return }
                 Task {
                     switch value {
-                    case let .select(calendar): await session.select(calendar)
-                    case let .remove(id, _): await session.remove(calendarID: id)
+                    case let .select(calendar): await session.select(calendar, context: context)
+                    case let .remove(id, _): await session.remove(calendarID: id, context: context)
                     case let .signOut(account): await session.signOut(account)
                     }
                 }
@@ -73,6 +82,11 @@ public struct ProviderCalendarsView: View {
         } message: { value in
             Text(value.detail(cloud: engine.syncMonitor.cloudEnabled))
         }
+    }
+
+    private func confirm(_ value: Prompt) {
+        confirmationContext = session.contextID
+        prompt = value
     }
 
     @ViewBuilder private var refreshButton: some View {
@@ -141,6 +155,10 @@ public struct ProviderCalendarsView: View {
                         "Events refresh when a connected device opens MagnifiCal or requests an update.")
                 }
             }
+            if !CalendarEngine.isDemoMode,
+               (engine.syncMonitor.cloudEnabled && engine.cloudAccountScope != nil) || !engine.subscriptionCopies.isEmpty {
+                SubscriptionCopiesSection(engine: engine)
+            }
         }
         .formStyle(.grouped)
         .disabled(session.isBusy)
@@ -168,7 +186,7 @@ public struct ProviderCalendarsView: View {
                         }
                         Spacer()
                         if account.selected[calendar.id] == nil {
-                            Button("Show") { prompt = .select(calendar) }.buttonStyle(.bordered)
+                            Button("Show") { confirm(.select(calendar)) }.buttonStyle(.bordered)
                         } else if calendar.canEdit {
                             Button {
                                 do {
@@ -201,14 +219,12 @@ public struct ProviderCalendarsView: View {
                 Button("Reconnect") {
                     Task {
                         await session.connect(account.provider, clientID: "", replacing: account) { url, scheme in
-                            try await browser.authenticate(using: url, callback: .customScheme(scheme),
-                                                           preferredBrowserSession: .ephemeral,
-                                                           additionalHeaderFields: [:])
+                            try await browser.authorizeCalendar(url, scheme: scheme)
                         }
                     }
                 }
                 Spacer()
-                Button("Sign out here", role: .destructive) { prompt = .signOut(account) }
+                Button("Sign out here", role: .destructive) { confirm(.signOut(account)) }
             }
             .buttonStyle(.borderless)
         } header: {
@@ -229,7 +245,7 @@ public struct ProviderCalendarsView: View {
     }
 
     private func removeButton(_ id: String, title: String) -> some View {
-        Button("Remove display copy", role: .destructive) { prompt = .remove(id, title) }
+        Button("Remove display copy", role: .destructive) { confirm(.remove(id, title)) }
             .font(.caption)
             .buttonStyle(.borderless)
     }
@@ -376,9 +392,7 @@ struct ConnectProviderView: View {
                 Button {
                     Task {
                         let connected = await session.connect(provider, clientID: clientID) { url, scheme in
-                            try await browser.authenticate(using: url, callback: .customScheme(scheme),
-                                                           preferredBrowserSession: .ephemeral,
-                                                           additionalHeaderFields: [:])
+                            try await browser.authorizeCalendar(url, scheme: scheme)
                         }
                         if connected {
                             dismiss()
@@ -395,5 +409,21 @@ struct ConnectProviderView: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: session.contextID) { old, _ in
+            if old != nil {
+                dismiss()
+            }
+        }
+    }
+}
+
+private extension WebAuthenticationSession {
+    func authorizeCalendar(_ url: URL, scheme: String) async throws -> URL {
+        do {
+            return try await authenticate(using: url, callback: .customScheme(scheme),
+                                          preferredBrowserSession: .ephemeral, additionalHeaderFields: [:])
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            throw CancellationError()
+        }
     }
 }

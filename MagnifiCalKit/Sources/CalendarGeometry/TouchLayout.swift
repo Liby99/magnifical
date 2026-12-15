@@ -29,16 +29,18 @@ extension Viewport {
         return grid >= 7 * 96 ? 7 : grid >= 5 * 96 ? 5 : 3
     }
 
-    /// Keep phone columns legible and fit all 31 days on a large landscape canvas.
-    /// Interpolate during live resizing so there is no jump between 45 and 32 pt.
+    /// Full-size iPad portrait windows have 980 or 988 pt beside the gutter. A 32 pt
+    /// floor would leave 4–12 pt of horizontal overflow. Fit all 31 days there, then
+    /// give columns progressively more space as a smaller window starts to scroll.
     public var minimumDayWidth: CGFloat {
         guard touch != nil else { return Layout.yearMinDayW }
-        return lerp(45, 32, clamp((w - 500) / 400, 0, 1))
+        return lerp(45, 31.5, clamp((w - 500) / 400, 0, 1))
     }
 
     public var yearTop: CGFloat {
         guard let touch else { return Layout.yearTop }
-        return touch.safeTop + (h < 500 ? 12 : w >= 600 ? 24 : 52)
+        let margin = lerp(52, 24, clamp((w - 500) / 200, 0, 1))
+        return touch.safeTop + lerp(12, margin, clamp((h - 460) / 140, 0, 1))
     }
 
     public var topPad: CGFloat { touch == nil ? Layout.topPad : yearTop + 30 }

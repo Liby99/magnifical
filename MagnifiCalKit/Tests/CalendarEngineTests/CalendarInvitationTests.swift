@@ -1,0 +1,113 @@
+@testable import CalendarEngine
+import CalendarGeometry
+import XCTest
+
+@MainActor
+final class CalendarInvitationTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        redirectStoreToTemp()
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: calendarKitBaseDir())
+        unsetenv("CC_DEMO_DATADIR")
+        super.tearDown()
+    }
+
+    private func fixture(_ kind: CalendarEntryDraft.Kind = .timed) throws -> (CalendarEngine, InvitationOccurrence) {
+        let engine = CalendarEngine()
+        let original = engine.newEntry(on: YMD(2026, 11, 31), hour: 23.5)
+        var draft = original
+        draft.kind = kind
+        draft.title = "Ferry, pier 3; west"
+        draft.notes = "Private medical notes and attachment"
+        draft.zone = "America/New_York"
+        draft.end = original.start.addingTimeInterval(kind == .band ? 86400 : 7200)
+        let id = try engine.saveEntry(draft, original: original)
+        return try (engine, XCTUnwrap(engine.invitationOccurrence(for: id)))
+    }
+
+    func testMailAndCalendarCarryTheSameRequestWithLongUnicodeAndEscapes() throws {
+        let (_, occurrence) = try fixture()
+        let subject = String(repeating: "Planning 🐦 会议 ", count: 15)
+        let body = "First, item; here\\now\r\nSecond\rThird\n" + String(repeating: "🌱", count: 68)
+        let mail = try InvitationMessage(occurrence: occurrence, sender: "organizer@example.invalid",
+                                         guests: "A+work@example.invalid; a+work@example.invalid, b@example.invalid",
+                                         subject: subject, body: body, location: "Gate 4")
+        XCTAssertEqual(mail.recipients, ["A+work@example.invalid", "b@example.invalid"])
+        XCTAssertFalse(mail.text.contains("Private medical"))
+        XCTAssertFalse(mail.calendar.contains("Private medical"))
+        XCTAssertTrue(mail.email.contains("Content-Type: multipart/alternative;"))
+        XCTAssertTrue(mail.email.contains("text/calendar; charset=UTF-8; method=REQUEST"))
+        XCTAssertTrue(mail.email.contains("filename=\"invite.ics\""))
+        let calendar = mail.calendar.replacingOccurrences(of: "\r\n ", with: "")
+        XCTAssertTrue(calendar.contains("SUMMARY:Ferry\\, pier 3\\; west"))
+        XCTAssertTrue(calendar.contains("DESCRIPTION:First\\, item\\; here\\\\now\\nSecond\\nThird\\n"))
+        XCTAssertTrue(calendar.contains("DTSTART:20270101T043000Z\r\nDTEND:20270101T063000Z"))
+        XCTAssertTrue(calendar.contains("ORGANIZER:mailto:organizer@example.invalid"))
+        XCTAssertTrue(calendar.contains("RSVP=TRUE:mailto:A+work@example.invalid"))
+        for line in mail.calendar.components(separatedBy: "\r\n") {
+            XCTAssertLessThanOrEqual(line.utf8.count, 75)
+        }
+        let parts = mail.email.components(separatedBy: "Content-Transfer-Encoding: base64\r\n\r\n")
+        XCTAssertEqual(parts.count, 3)
+        for (encoded, source) in zip(parts.dropFirst(), [mail.text, mail.calendar]) {
+            let block = encoded.components(separatedBy: "\r\n--")[0].replacingOccurrences(of: "\r\n", with: "")
+            XCTAssertEqual(Data(base64Encoded: block), Data(source.utf8))
+        }
+        for content in [mail.calendar, mail.email] {
+            let rest = content.replacingOccurrences(of: "\r\n", with: "")
+            XCTAssertFalse(rest.contains("\n") || rest.contains("\r"))
+        }
+        let parsed = ICSImport.items(from: mail.calendar, provenance: "Test")
+        XCTAssertEqual(parsed.events.first?.title, occurrence.title)
+        XCTAssertEqual(parsed.events.count, 1)
+    }
+
+    func testCancellationRetainsUIDAndAllDayEndIsExclusive() throws {
+        let (_, day) = try fixture(.band)
+        let message = try InvitationMessage(occurrence: day, sender: "a@example.invalid", guests: "b@example.invalid",
+                                            subject: "Cancelled", body: "Sorry", method: .cancel, sequence: 2)
+        let calendar = message.calendar.replacingOccurrences(of: "\r\n ", with: "")
+        XCTAssertTrue(calendar.contains("UID:" + day.uid))
+        XCTAssertTrue(calendar.contains("DTSTART;VALUE=DATE:20261231\r\nDTEND;VALUE=DATE:20270102"))
+        XCTAssertTrue(calendar.contains("STATUS:CANCELLED"))
+        XCTAssertTrue(calendar.contains("SEQUENCE:2"))
+        XCTAssertTrue(calendar.contains("METHOD:CANCEL"))
+        XCTAssertTrue(message.email.contains("method=CANCEL"))
+        XCTAssertFalse(calendar.contains("RSVP=TRUE"))
+    }
+
+    func testRejectsHeaderInjectionAndControlCharacters() throws {
+        let (_, occurrence) = try fixture()
+        func build(_ guest: String = "guest@example.invalid", from: String = "a@example.invalid",
+                   subject: String = "Meet", text: String = "") throws {
+            _ = try InvitationMessage(occurrence: occurrence, sender: from, guests: guest, subject: subject, body: text)
+        }
+        XCTAssertThrowsError(try build("guest@example.invalid\r\nBcc:other@example.invalid"))
+        XCTAssertThrowsError(try build(from: "name@example.invalid\nMAIL FROM:"))
+        XCTAssertThrowsError(try build(subject: "Hello\r\nX-Test: injected"))
+        XCTAssertThrowsError(try build(text: "null\0"))
+        XCTAssertThrowsError(try build("a@example.invalid"))
+        XCTAssertThrowsError(try build("name..here@example.invalid"))
+        XCTAssertThrowsError(try build(""))
+    }
+
+    func testSelectedOccurrenceOnlyAndNoAccidentalGuestData() throws {
+        let engine = CalendarEngine()
+        let base = engine.newEntry(on: YMD(2026, 2, 1), hour: 9)
+        var draft = base
+        draft.title = "Sunday lesson"
+        draft.zone = "America/New_York"
+        draft.recurrence = Repeat(kind: "weekly")
+        let id = try engine.saveEntry(draft, original: base)
+        let first = try XCTUnwrap(engine.invitationOccurrence(for: id))
+        let selected = try XCTUnwrap(engine.invitationOccurrence(for: occKey(id, YMD(2026, 2, 8))))
+        XCTAssertTrue(selected.singleOccurrence)
+        XCTAssertNotEqual(first.uid, selected.uid)
+        XCTAssertEqual(InvitationFormat.timestamp(first.start), "20260301T140000Z")
+        XCTAssertEqual(InvitationFormat.timestamp(selected.start), "20260308T130000Z")
+        XCTAssertNil(engine.invitationOccurrence(for: "external-unknown"))
+    }
+}

@@ -164,7 +164,6 @@ public extension CalendarEngine {
         let doomed = registry.activeId
         let fallback = recentCalendars.first?.id ?? list.first(where: { $0.id != doomed })!.id
         switchCalendar(to: fallback, persistCurrent: false) // stops the doomed calendar's item sync
-        if case .connected = syncMonitor.account, !cloudReadOnly { CloudSync.deleteZone(calendarId: doomed) }
         registrySync?.removeCalendar(doomed) // drop it from the synced calendar registry
         registry.remove(doomed) // registry entry + local directory
         calCountCache.removeValue(forKey: doomed)
@@ -177,6 +176,7 @@ public extension CalendarEngine {
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         registry.rename(registry.activeId, to: t)
+        chrome.contentRevision &+= 1
         registrySync?.upsertCalendar(registry.activeId) // propagate the new name to other devices
         wake()
     }

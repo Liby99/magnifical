@@ -267,6 +267,7 @@ public final class CalendarEngine {
     /// Feed key ("gcal-<key>-…" id prefix) → the subscribed feed URL, recorded at import time —
     /// resolves an imported box back to its feed for provenance labels + Edit-original links.
     var icsFeedByKey: [String: String] = [:]
+    var icsFetchID = UUID()
     public var trackEditing = false // an inline track-name field is open (freezes scroll)
     public let chrome = CalendarChrome() // breadcrumb state for the toolbar
 
@@ -783,6 +784,9 @@ public final class CalendarEngine {
         g.weekDash = weekDashHold.map { SceneInput.WeekDashOverride(from: $0.from, to: $0.to, p: $0.q) }
         return g
     }
+
+    /// The visible day on a narrow strip outlives its pixel offset when all 31 days fit.
+    var touchColumns = TouchColumnAnchors()
 
     /// Per-quarter horizontal scroll offsets for the year view (phone overflow; zeros on
     /// desktop). Mirrors the phone's per-quarter ScrollView drivers, like scrollY mirrors

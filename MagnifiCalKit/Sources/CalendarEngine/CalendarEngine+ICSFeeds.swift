@@ -77,6 +77,9 @@ extension CalendarEngine {
     /// other feeds are untouched. Failures leave the previous contribution in place.
     public func importICSFeeds(urls: [String]) {
         guard !Self.isDemoMode else { return } // recording sessions never touch personal data
+        let request = UUID()
+        icsFetchID = request
+        icsFeedByKey.removeAll()
         // Prune contributions of feeds that were removed.
         let liveKeys = Set(urls.map { "gcal-\(ICSFeedKey.feedKey($0))-" })
         let stale = imported.events.contains { id in
@@ -89,7 +92,7 @@ extension CalendarEngine {
                 .removeAll { e in e.id.hasPrefix("gcal-") && !liveKeys.contains(where: { e.id.hasPrefix($0) }) }
             imported.bands
                 .removeAll { b in b.id.hasPrefix("gcal-") && !liveKeys.contains(where: { b.id.hasPrefix($0) }) }
-            caches.editGen &+= 1; caches.deadlineGen &+= 1; wake()
+            refreshExternalDisplay()
         }
         guard !urls.isEmpty else { return }
         for url in urls { // Edit-original links + provenance labels resolve the feed by its key
@@ -100,13 +103,13 @@ extension CalendarEngine {
         // another (the user can switch while a slow fetch is in flight).
         let calendar = registry.activeId
         let window = (year - 1) ... (year + 2)
-        Task { [weak self] in
+        Task.detached(priority: .utility) { [weak self] in
             for url in urls {
                 guard let u = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
                       u.scheme?.hasPrefix("http") == true else { continue }
                 guard let (data, resp) = try? await URLSession.shared.data(from: u),
                       (200 ... 299).contains((resp as? HTTPURLResponse)?.statusCode ?? 0),
-                      let text = String(data: data, encoding: .utf8) else { continue }
+                      let text = String(data: data, encoding: .utf8), ICSImport.completeFeed(text) else { continue }
                 let key = ICSFeedKey.feedKey(url)
                 // Remember the feed's own display name (X-WR-CALNAME) — Settings shows it in
                 // place of the anonymous host·key row. Not calendar-gated: the name belongs to
@@ -123,9 +126,15 @@ extension CalendarEngine {
                 let parsed = ICSImport.feedItems(from: text, feedKey: key, years: window,
                                                  provenance: "\(ICSFeedProvider.label(forURL: url)) feed")
                 await MainActor.run { [weak self] in
-                    guard let self, self.registry.activeId == calendar else { return }
+                    guard let self, self.registry.activeId == calendar, self.icsFetchID == request else { return }
                     self.mergeFeed(key: key, events: parsed.events, bands: parsed.bands,
                                    rich: parsed.rich, uids: parsed.uids)
+                    if self.shareSubscriptionCopies {
+                        let copy = SubscriptionCopy.feed(key: key, title: ICSImport.feedCalendarName(from: text),
+                                                         events: parsed.events, bands: parsed.bands, years: window,
+                                                         color: ICSFeedColors.color(forKey: key))
+                        self.acceptExternalCalendar(copy)
+                    }
                 }
             }
         }
@@ -139,6 +148,7 @@ extension CalendarEngine {
         imported.gcalUids = imported.gcalUids.filter { !$0.key.hasPrefix(prefix) }.merging(uids) { _, new in new }
         imported.events += events
         imported.bands += bands
+        if !externalSnapshots.isEmpty { refreshExternalDisplay() }
         // Series rich: the MANAGED note block (provenance / location / organizer / attendees /
         // description) REFRESHES on every fetch, composed with any user-typed postfix — exactly
         // like the Apple import's setImportedNote. (It used to attach only when no overlay existed
@@ -201,6 +211,11 @@ public extension CalendarEngine {
         if sid.hasPrefix("external-"), let provider = providerCalendars.provenance(sid) {
             return ImportedProvenance(label: provider.title, editURL: nil,
                                       editHelp: "Edit this event with your connected account")
+        }
+        if sid.hasPrefix("external-") {
+            let key = String(sid.dropFirst("external-".count).prefix(64))
+            guard let copy = subscriptionCopies.first(where: { $0.events.contains { $0.id == key } }) else { return nil }
+            return ImportedProvenance(label: copy.title, editURL: nil, editHelp: "View-only calendar copy")
         }
         if sid.hasPrefix("apple-") {
             return ImportedProvenance(label: "Apple Calendar", editURL: appleOriginalURL(id),

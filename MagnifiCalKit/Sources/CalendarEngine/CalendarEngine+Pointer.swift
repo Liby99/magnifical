@@ -222,10 +222,7 @@ extension CalendarEngine {
         case 0:
             if let m = monthAtPoint(p.x, p.y, g) ?? monthNameAtPoint(p.x, p.y, g) {
                 focus = m
-                // Carry the quarter's horizontal scroll into the month view (phone overflow;
-                // both stay 0 on desktop) so the visible columns don't jump during the zoom.
-                monthQX = clamp(yearQX.indices.contains(m / 3) ? yearQX[m / 3] : 0,
-                                0, yearQuarterMaxX(viewport))
+                carryQuarterIntoMonth(m, at: p.x)
                 tweenZ(to: 1)
             }
         case 1:

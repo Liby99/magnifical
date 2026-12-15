@@ -77,7 +77,11 @@ extension CalendarEngine {
     /// MONTH-BOUNDED: it parks at the month's own day 1 / last day, so a neighbor-month
     /// spillover day can never fill the view.
     var weekBounds: (min: CGFloat, max: CGFloat) {
-        let slots = viewport.weekSlots(year: year, month: focus)
+        weekBounds(for: year)
+    }
+
+    private func weekBounds(for y: Int) -> (min: CGFloat, max: CGFloat) {
+        let slots = viewport.weekSlots(year: y, month: focus)
         let start = CGFloat(slots.lowerBound)
         return (start / 7, max(start, CGFloat(slots.upperBound) - viewport.weekDaysVisible) / 7)
     }
@@ -101,13 +105,14 @@ extension CalendarEngine {
     /// navigation moves it (paging, glides, drills): a full-week window (desktop) snaps to the
     /// day's whole week; a partial window (phone) centers on the day, clamped to the month-
     /// bounded travel range — so zooming back out always lands on a legal window showing `dom`.
-    func weekFor(dom: Int) -> CGFloat {
+    func weekFor(dom: Int, in targetYear: Int? = nil) -> CGFloat {
+        let y = targetYear ?? year
         if viewport.weekDaysVisible < 7 {
-            let slot = CGFloat(dom - 1 + firstDOW(year, focus))
-            let b = weekBounds
+            let slot = CGFloat(dom - 1 + firstDOW(y, focus))
+            let b = weekBounds(for: y)
             return clamp((slot + 0.5 - viewport.weekDaysVisible / 2).rounded() / 7, b.min, b.max)
         }
-        return CGFloat(weekOfDate(year, focus, dom))
+        return CGFloat(weekOfDate(y, focus, dom))
     }
 
     /// Project the day pager's horizontal offset onto (daily.dom, daily.anim). Each day cell is `dayW`
@@ -738,11 +743,7 @@ extension CalendarEngine {
             // starting over the labels still focuses that month.
             if let m = monthRowAtPoint(p.x, p.y, g) {
                 focus = m
-                // Carry the quarter's horizontal scroll into the month view (phone overflow;
-                // both stay 0 on desktop) so the visible columns don't jump as the pinch
-                // crosses into month level — the same seeding `navigate(at:)` does for a tap.
-                monthQX = clamp(yearQX.indices.contains(m / 3) ? yearQX[m / 3] : 0,
-                                0, yearQuarterMaxX(viewport))
+                carryQuarterIntoMonth(m, at: p.x)
             }
         case 1:
             // Zoom-IN capture: an overflowing month grid (phone) centers the week window on the

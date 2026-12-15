@@ -211,7 +211,11 @@ struct ProviderOAuth: Sendable {
             throw ProviderFailure.consent
         }
         if let scope = result["scope"] as? String {
-            let granted = Set(scope.lowercased().split(separator: " ").map(String.init))
+            let graph = "https://graph.microsoft.com/"
+            let granted = Set(scope.lowercased().split(separator: " ").map {
+                registration.provider == .microsoft && $0
+                    .hasPrefix(graph) ? String($0.dropFirst(graph.count)) : String($0)
+            })
             let required = registration.scopes.filter { !["openid", "email", "offline_access"].contains($0) }
             guard required.allSatisfy({ granted.contains($0.lowercased()) }) else { throw ProviderFailure.consent }
         }

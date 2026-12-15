@@ -58,6 +58,18 @@ public struct ProviderEventEditor: View {
         .tint(Theme.accent)
         .interactiveDismissDisabled(saving)
         .task { await load() }
+        .onChange(of: session.contextID) { old, _ in
+            if old != nil {
+                dismiss()
+            }
+        }
+        .onChange(of: session.isBusy) { _, busy in
+            if !busy, !saving, edit == nil, let boxID,
+               let ready = try? session.editEvent(boxID: boxID) {
+                issue = nil
+                edit = ready
+            }
+        }
         .sheet(isPresented: $showAccounts, onDismiss: { Task { await load() } }) {
             ProviderCalendarsView(engine: engine)
         }

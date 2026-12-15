@@ -63,9 +63,6 @@ actor ProviderKeychain: ProviderVault {
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ]
         var status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
-        if status == errSecMissingEntitlement {
-            throw ProviderFailure.entitlement
-        }
         if status == errSecItemNotFound {
             status = SecItemAdd(query.merging(fields) { _, new in new } as CFDictionary, nil)
         }

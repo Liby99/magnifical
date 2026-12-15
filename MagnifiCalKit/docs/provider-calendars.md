@@ -6,6 +6,12 @@ The system browser handles sign-in. MagnifiCal stores the refresh grant in the l
 
 Selecting **Show** saves the calendar name and event titles, locations, times, all-day dates and colors for display. When iCloud sync is active, other devices on that iCloud account can show the copy. Only enable this for calendars whose policies permit it. Sign in on a second device and choose the same calendar to change events from that device.
 
+## Existing Apple calendars and calendar feeds
+
+On the connected device, open Manage calendar accounts and enable **Save subscription copies in iCloud** for the current MagnifiCal calendar. This is optional and applies to all selected Apple calendars and subscribed feeds on that device. The receiving device needs only the same private iCloud account. Feed addresses, organizer details, attendee lists and raw identifiers stay out of the display copy. An incomplete iCalendar response leaves the last complete copy visible.
+
+Turning the switch off stops publishing from this device. **Remove display copy** removes a copy from synced devices without deleting the original or disabling an existing live subscription. Enabling the switch again explicitly restores connected sources after successful refresh.
+
 ## Register a build
 
 Use your own public client registrations when building from source. No client secret or server is needed. Enter a public client ID in the account picker or supply the corresponding Info.plist value in your build configuration. Keep production registrations separate from development.

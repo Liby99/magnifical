@@ -25,11 +25,25 @@ extension CalendarEngine {
     }
 
     /// ── Zoom-out scroll carries (the reverse of navigate's drill-in seeding) ───────────
+    /// Seed the focused month from the same quarter for a tap or a pinch. At full width,
+    /// remember which day was under the gesture even though the strip has no pixel offset.
+    func carryQuarterIntoMonth(_ m: Int, at x: CGFloat) {
+        let q = m / 3
+        guard yearQX.indices.contains(q) else { return }
+        monthQX = clamp(yearQX[q], 0, yearQuarterMaxX(viewport))
+        if viewport.touch != nil {
+            touchColumns.month = x >= Layout.labelW && yearQuarterMaxX(viewport) < 0.5
+                ? (x - Layout.labelW) / yearDayW(viewport)
+                : touchColumns.quarters[q]
+        }
+    }
+
     /// Mirror the month view's horizontal scroll back to its quarter (phone overflow; both
     /// stay 0 on desktop) so the year view shows the same day columns after a zoom-out.
     func carryMonthIntoQuarter() {
         if yearQX.indices.contains(focus / 3) {
             yearQX[focus / 3] = clamp(monthQX, 0, yearQuarterMaxX(viewport))
+            touchColumns.quarters[focus / 3] = touchColumns.month
         }
     }
 
@@ -39,10 +53,14 @@ extension CalendarEngine {
     /// on every zoom-out path. `week·7` is the window's left slot in the month's week grid;
     /// slot → day-of-month shifts by the month's leading spillover (firstDOW).
     func carryWeekCenterIntoMonth() {
+        centerMonth(on: week * 7 + viewport.weekDaysVisible / 2 - CGFloat(firstDOW(year, focus)))
+    }
+
+    private func centerMonth(on slot: CGFloat) {
         let dayW = monthDayW(viewport, pin: dashPin, frac: dashMonthFrac)
         let gridW = viewport.w - Layout.labelW
-        let centerDOM = 1 - CGFloat(firstDOW(year, focus)) + week * 7 + viewport.weekDaysVisible / 2
-        monthQX = clamp((centerDOM - 1) * dayW - gridW / 2, 0, max(0, 31 * dayW - gridW))
+        touchColumns.month = slot
+        monthQX = clamp(slot * dayW - gridW / 2, 0, max(0, 31 * dayW - gridW))
     }
 
     /// The INVERSE carry, for a MONTH → WEEK zoom-in on an OVERFLOWING month grid (phone): the
@@ -68,6 +86,10 @@ extension CalendarEngine {
         if level(z) >= 2 { // zooming OUT of week/day → keep the window's center day centered
             carryWeekCenterIntoMonth()
         }
+        showFocusedMonth()
+    }
+
+    private func showFocusedMonth() {
         tweenZ(to: 1)
         chrome.monthResync &+= 1 // ensure the pager lands on `focus` even if the level didn't change
     }
@@ -78,10 +100,14 @@ extension CalendarEngine {
         if viewport.weekDaysVisible < 7 {
             // A partial strip may start midweek. Rounding to Sunday can hide the focused
             // date or place the driver outside its month-bounded travel.
-            week = isDayLevel ? weekFor(dom: daily.dom) : clamp(week, weekBounds.min, weekBounds.max)
+            showWeek(isDayLevel ? weekFor(dom: daily.dom) : clamp(week, weekBounds.min, weekBounds.max))
         } else {
-            week = week.rounded()
+            showWeek(week.rounded())
         }
+    }
+
+    private func showWeek(_ window: CGFloat) {
+        week = window
         tweenZ(to: 2)
         chrome.weekResync &+= 1 // ensure the strip lands on `week` even if the level didn't change
     }
@@ -113,16 +139,18 @@ extension CalendarEngine {
                 selectYear(ty)
             }
             focus = tm
-            week = weekFor(dom: td)
             daily.dom = td
-            zoomToWeek()
+            // selectYear swaps at the fade midpoint. Compute the destination's window
+            // immediately, including its first weekday and leap-day boundary.
+            showWeek(weekFor(dom: td, in: ty))
         case "month":
             if ty != year {
                 selectYear(ty)
             }
             focus = tm
             daily.dom = td
-            zoomToMonth()
+            centerMonth(on: CGFloat(td) - 0.5)
+            showFocusedMonth()
         default: // "year"
             if ty != year {
                 selectYear(ty)
@@ -132,6 +160,7 @@ extension CalendarEngine {
             // horizontally; clamps to 0 — a no-op — wherever the quarter fits the viewport).
             if yearQX.indices.contains(tm / 3) {
                 let gridW = viewport.w - Layout.labelW
+                touchColumns.quarters[tm / 3] = CGFloat(td) - 0.5
                 yearQX[tm / 3] = clamp((CGFloat(td) - 0.5) * yearDayW(viewport) - gridW / 2,
                                        0, yearQuarterMaxX(viewport))
                 chrome.yearResync &+= 1 // re-sync the quarter strips to the new offset

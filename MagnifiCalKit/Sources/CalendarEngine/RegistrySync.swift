@@ -18,6 +18,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     private let zoneID = CKRecordZone.ID(zoneName: "Registry", ownerName: CKCurrentUserDefaultName)
     private var syncEngine: CKSyncEngine!
     private var starting = false
+    private var journal: RegistryJournal
     private var knownRecords: [String: CKRecord] = [:]
     private let stateURL: URL
     private let recordCacheURL: URL
@@ -30,6 +31,8 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         self.readOnly = readOnly
         self.container = CKContainer(identifier: CloudSync.containerID)
         let base = calendarKitBaseDir() // beside calendars.json — the registry is app-wide, not per-calendar
+        journal = RegistryJournal(file: base.appendingPathComponent("registry-uploads.json"))
+        engine.syncMonitor.registryPending = journal.outstanding.count
         self.stateURL = base.appendingPathComponent("registrySync.bin")
         self.recordCacheURL = base.appendingPathComponent("registryRecords.plist")
         super.init()
@@ -59,6 +62,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
                 enqueueFullPush(engine)
             #endif
         }
+        if !readOnly { for id in journal.outstanding.keys { enqueue(id) } }
         cloudLog.notice("RegistrySync started (readOnly \(self.readOnly), freshState \(savedState == nil))")
         Task { [weak self] in
             do {
@@ -125,13 +129,30 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     /// ── Local mutations ────────────────────────────────────────────────────────────────────────────
     func upsertCalendar(_ id: String) {
         guard !readOnly else { return }
-        syncEngine?.state.add(pendingRecordZoneChanges: [.saveRecord(recordID(for: id))])
+        journal.record(id, delete: false)
+        enqueue(id)
     }
 
     func removeCalendar(_ id: String) {
-        knownRecords[id] = nil
         guard !readOnly else { return }
-        syncEngine?.state.add(pendingRecordZoneChanges: [.deleteRecord(recordID(for: id))])
+        knownRecords[id] = nil
+        journal.record(id, delete: true)
+        enqueue(id)
+    }
+
+    private func enqueue(_ id: String) {
+        engine?.syncMonitor.registryPending = journal.outstanding.count
+        if journal.writeFailed { cloudLog.error("Unable to persist pending calendar list operations") }
+        guard let syncEngine, let current = journal.outstanding[id] else { return }
+        let record = recordID(for: id)
+        let save = CKSyncEngine.PendingRecordZoneChange.saveRecord(record)
+        let remove = CKSyncEngine.PendingRecordZoneChange.deleteRecord(record)
+        syncEngine.state.remove(pendingRecordZoneChanges: [current.delete ? save : remove])
+        syncEngine.state.add(pendingRecordZoneChanges: [current.delete ? remove : save])
+        if current.delete, id != CalendarRegistry.mainId, id != zoneID.zoneName {
+            let doomed = CKRecordZone.ID(zoneName: id, ownerName: CKCurrentUserDefaultName)
+            syncEngine.state.add(pendingDatabaseChanges: [.deleteZone(doomed)])
+        }
     }
 
     /// ── Outbound: materialize a calendar's record from the local registry ────────────────────────────
@@ -146,8 +167,12 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         guard !pending.isEmpty else { return nil }
         var records: [CKRecord.ID: CKRecord] = [:]
         for change in pending {
-            if case let .saveRecord(id) = change {
+            switch change {
+            case let .saveRecord(id):
                 records[id] = materialize(id)
+                journal.begin(id.recordName)
+            case let .deleteRecord(id): journal.begin(id.recordName)
+            @unknown default: break
             }
         }
         let resolved = records
@@ -204,14 +229,17 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         for m in modifications where m.record.recordID.zoneID == zoneID {
             let r = m.record
             knownRecords[r.recordID.recordName] = r
-            guard r.recordType == Self.recordType, let name = r["name"] as? String else { continue }
+            guard journal.outstanding[r.recordID.recordName] == nil,
+                  r.recordType == Self.recordType, let name = r["name"] as? String else { continue }
             upserts.append(CalendarMeta(
                 id: r.recordID.recordName, name: name,
                 createdAt: (r["createdAt"] as? Date) ?? .distantPast,
                 order: (r["order"] as? Int) ?? 0
             ))
         }
-        let deletes = deletions.filter { $0.recordID.zoneID == zoneID }.map(\.recordID.recordName)
+        let deletes = deletions.filter {
+            $0.recordID.zoneID == zoneID && journal.outstanding[$0.recordID.recordName] == nil
+        }.map(\.recordID.recordName)
         for id in deletes {
             knownRecords[id] = nil
         }
@@ -223,10 +251,27 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
 
     private func handleSent(_ e: CKSyncEngine.Event.SentRecordZoneChanges) {
         for saved in e.savedRecords {
-            knownRecords[saved.recordID.recordName] = saved
+            let name = saved.recordID.recordName
+            knownRecords[name] = saved
+            journal.acknowledge(name, deleted: false)
+            enqueue(name)
+        }
+        for id in e.deletedRecordIDs {
+            knownRecords[id.recordName] = nil
+            journal.acknowledge(id.recordName, deleted: true)
+            enqueue(id.recordName)
+        }
+        for (id, error) in e.failedRecordDeletes where error.code == .unknownItem {
+            syncEngine.state.remove(pendingRecordZoneChanges: [.deleteRecord(id)])
+            journal.acknowledge(id.recordName, deleted: true)
+            enqueue(id.recordName)
         }
         for fail in e.failedRecordSaves {
             let id = fail.record.recordID
+            if journal.outstanding[id.recordName]?.delete == true {
+                enqueue(id.recordName)
+                continue
+            }
             switch fail.error.code {
             case .serverRecordChanged:
                 if let server = fail.error.serverRecord {
@@ -268,10 +313,6 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
 
     private func saveState(_ s: CKSyncEngine.State.Serialization) {
         try? JSONEncoder().encode(s).write(to: stateURL, options: .atomic)
-    }
-
-    private func clearState() {
-        try? FileManager.default.removeItem(at: stateURL)
     }
 
     private func loadRecordCache() {

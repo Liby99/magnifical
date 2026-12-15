@@ -1,5 +1,5 @@
 // Apple Calendar import (EventKit): enabled-state + per-calendar selection, the read-only
-// imported item merge (kept OUT of the seed arrays so imports never persist/sync or get edited),
+// imported item merge and optional read-only display copies,
 // managed-note rendering, hidden-import handling, local-copy promotion, and nearest-color
 // matching. Split from CalendarEngine.swift (the god-file diet).
 
@@ -11,7 +11,7 @@ extension CalendarEngine {
     // ── Apple Calendar import (EventKit) ──────────────────────────────────────────────
     // Enabled-state + selected calendars live in UserDefaults so the (separate) Settings window and the
     // running engine share them without a direct reference; Settings posts `.appleCalendarSettingsChanged`
-    // to nudge an immediate re-import. Imported events are read-only + kept out of persistence/iCloud.
+    // to nudge an immediate re-import. Imported events stay separate from editable seeds.
 
     /// Keyed per ACTIVE calendar: each MagnifiCal calendar subscribes to its own external calendars.
     public var appleSyncEnabled: Bool {
@@ -60,7 +60,7 @@ extension CalendarEngine {
         // returns real events during that window (empty if truly no access), so the first import right
         // after connecting isn't lost.
         guard appleSyncEnabled, AppleCalendarImporter.access != .denied else {
-            if !imported.appleEventIds.isEmpty || imported.events.contains(where: { $0.id.hasPrefix("apple-") }) {
+            if !imported.appleEventIds.isEmpty || imported.events.contains(where: { $0.id.hasPrefix("apple-") }) || imported.bands.contains(where: { $0.id.hasPrefix("apple-") }) {
                 imported.events.removeAll { $0.id.hasPrefix("apple-") }
                 imported.bands.removeAll { $0.id.hasPrefix("apple-") }
                 imported.appleEventIds.removeAll()
@@ -68,10 +68,18 @@ extension CalendarEngine {
             }
             return
         }
-        let cal = Calendar.current
+        let cal = Calendar(identifier: .gregorian)
         let from = cal.date(from: DateComponents(year: year - 1, month: 1, day: 1)) ?? Date()
         let to = cal.date(from: DateComponents(year: year + 3, month: 1, day: 1)) ?? Date()
-        mergeAppleEvents(appleImporter.fetch(from: from, to: to, calendarIds: appleCalendarIds))
+        let selected = Set(appleCalendarIds)
+        let rows = appleImporter.fetch(from: from, to: to, calendarIds: Array(selected))
+        mergeAppleEvents(rows)
+        guard shareSubscriptionCopies, AppleCalendarImporter.isAuthorized else { return }
+        let bySource = Dictionary(grouping: rows, by: \.calendarId)
+        for source in appleCalendars() where selected.contains(source.id) {
+            let copy = SubscriptionCopy.apple(bySource[source.id] ?? [], source: source, range: from ..< to)
+            acceptExternalCalendar(copy)
+        }
     }
 
     /// Case/punctuation/whitespace-insensitive title key (ported from the web's `normTitle`).
@@ -115,7 +123,7 @@ extension CalendarEngine {
     }
 
     func mergeAppleEvents(_ fetched: [FetchedAppleEvent]) { // internal for tests (re-import survival)
-        let cal = Calendar.current
+        let cal = Calendar(identifier: .gregorian)
         // Dedup: the user's OWN timed events (exact key), so an imported event that shadows one can be
         // hidden. displayEvents includes recurrence occurrences; exclude imported ids so we compare only
         // against the user's real calendar, not a prior Apple import.
@@ -132,15 +140,26 @@ extension CalendarEngine {
             }
         }
         var events: [TimedEvent] = []
+        var bands: [BandEvent] = []
         var seen = Set<String>() // self-dedup: a copied event can share a UID → collides on our id
         var richChanged = false
         var seriesNote: [String: String] = [:] // series key → freshly-rendered managed block (computed once)
         var seriesVisible = Set<String>() // series keys with ≥1 non-hidden occurrence this import
         imported.appleEventIds.removeAll(keepingCapacity: true)
         for e in fetched.sorted(by: { $0.start < $1.start }) {
+            let id = SubscriptionCopy.appleOccurrence(e, calendar: cal)
+            guard seen.insert(id).inserted else { continue }
+            if let eid = e.eventId { imported.appleEventIds[id] = eid }
             if e.allDay {
+                let date = cal.dateComponents([.year, .month, .day], from: e.start)
+                guard let y = date.year, let m = date.month, let day = date.day else { continue }
+                let length = cal.dateComponents([.day], from: cal.startOfDay(for: e.start),
+                                                to: cal.startOfDay(for: e.end)).day ?? 1
+                bands.append(BandEvent(id: id, year: y, month: m - 1, track: 0, startDay: day,
+                                       endDay: day + max(0, length - 1), title: e.title,
+                                       color: Self.nearestEventColor(e.colorHex)))
                 continue
-            } // never import all-day events (product decision)
+            }
             let sc = cal.dateComponents([.year, .month, .day, .hour, .minute], from: e.start)
             guard let y = sc.year, let mo1 = sc.month, let d = sc.day else { continue }
             let m = mo1 - 1
@@ -151,11 +170,6 @@ extension CalendarEngine {
                 .day != d || eh <= sh {
                 eh = 24
             } // multi-day / past midnight → clamp to day end
-            let id = "apple-\(e.uid)-\(String(format: "%04d%02d%02d-%02d%02d", y, mo1, d, sc.hour ?? 0, sc.minute ?? 0))"
-            guard seen.insert(id).inserted else { continue }
-            if let eid = e.eventId {
-                imported.appleEventIds[id] = eid
-            }
             // Exact-match dedup: an imported event that shadows one of the user's OWN events (same title +
             // same day + same start) is still imported, but flagged HIDDEN on its entry — we prefer the
             // editable event and don't draw the shadow. The flag is stored/persisted, so re-imports keep it.
@@ -212,7 +226,7 @@ extension CalendarEngine {
         // USER-authored per-occurrence entries (the make-local-copy exclusion) are NEVER pruned here:
         // this device's fetch window/calendar selection may simply not see that occurrence, and the
         // prune would sync as a DELETE that resurrects the event on every other device.
-        let live = Set(events.map(\.id))
+        let live = Set(events.map(\.id) + bands.map(\.id))
         let liveSeries = Set(events.map { Self.appleSeriesKey($0.id) })
         for id in items.richById.keys where id.hasPrefix("apple-") {
             if Self.isAppleSeriesKey(id) {
@@ -226,7 +240,8 @@ extension CalendarEngine {
         }
         // Replace only the APPLE contribution — ICS feed items ("gcal-…") share this bucket.
         imported.events = imported.events.filter { !$0.id.hasPrefix("apple-") } + events
-        imported.bands = imported.bands.filter { !$0.id.hasPrefix("apple-") }
+        imported.bands = imported.bands.filter { !$0.id.hasPrefix("apple-") } + bands
+        if !externalSnapshots.isEmpty { refreshExternalDisplay() }
         if richChanged {
             schedulePersist()
         } // the hidden flags are stored state (see setImportedHidden)

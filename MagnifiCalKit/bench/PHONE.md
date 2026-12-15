@@ -119,6 +119,25 @@ other workloads. The script prints its temporary report directory. A single scen
 retain JSON via `JSON_OUT=/tmp/month.json SCENE=bench-month-swipe ./scripts/bench-year.sh`.
 Avoid comparing old dump-derived runs with the synthetic workloads.
 
+## Automated simulator checks
+
+Run from `MagnifiCalKit` with Xcode and an iOS 26 or later runtime installed.
+The script uses one temporary simulator per invocation. It creates a new simulator,
+installs the Release build, checks the gesture phases and removes the simulator.
+Keep the checks sequential. Results stay in the printed temporary directory.
+
+```sh
+./scripts/bench-sim.sh
+DEVICE_TYPE=iPad-Pro-13-inch-M5-12GB ./scripts/bench-sim.sh
+SCENES="day-swipe pinch-interrupt" PAYLOADS="dense display" ./scripts/bench-sim.sh
+```
+
+Use `xcrun simctl list devicetypes` for other model identifiers and omit the
+`com.apple.CoreSimulator.SimDeviceType.` prefix. `APP` accepts an existing
+simulator build by absolute path. To check saved JSON without launching any
+simulator, run `./scripts/bench-sim.sh --verify /path/to/reports/*.json`.
+A wrong zoom range, missed interruption or absent callbacks fail the check.
+
 ## Reading a motion report
 
 The original fields in `bench.json` use dates supplied by SwiftUI. The `motion`

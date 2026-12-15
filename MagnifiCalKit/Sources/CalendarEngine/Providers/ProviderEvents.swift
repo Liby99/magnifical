@@ -35,7 +35,8 @@ extension ProviderClient {
 
     func fetch(_ calendar: ProviderCalendar, in range: Range<Date>,
                previous: ProviderWindow? = nil) async throws -> ProviderWindow {
-        let compatible = previous?.calendar.id == calendar.id && previous?.range == range
+        let compatible = previous?.calendar.id == calendar.id && previous?.range == range &&
+            previous?.calendar.isDefault == calendar.isDefault
         if compatible, let previous, previous.cursor != nil {
             do {
                 return try await load(calendar, range, since: previous)
@@ -70,18 +71,38 @@ extension ProviderClient {
             query = ["startDateTime": from, "endDateTime": to]
         }
         var events = previous?.events ?? [:]
+        // A provider can replace an ordinary occurrence with an exception that
+        // has a different write ID but the same original scheduled slot.
+        var sourceBySlot = Dictionary(
+            events.values.map { ($0.row.id, $0.sourceID) },
+            uniquingKeysWith: { _, new in new }
+        )
         let cursor = try await pages(parts, query: query, cursor: previous?.cursor) { item in
             guard let id = item["id"] as? String, !id.isEmpty else { throw ProviderFailure.incomplete }
+            if let marker = item["@removed"], !(marker is Object) {
+                throw ProviderFailure.incomplete
+            }
+            if let old = events.removeValue(forKey: id) {
+                sourceBySlot[old.row.id] = nil
+            }
             if item["status"] as? String == "cancelled" || item["isCancelled"] as? Bool == true ||
                 item["@removed"] != nil {
-                events[id] = nil
                 return
             }
             let event = try occurrence(item, calendar: calendar, sourceID: id)
+            if let oldID = sourceBySlot.removeValue(forKey: event.row.id) {
+                events[oldID] = nil
+            }
             // A move can leave the originally requested range. Deltas may also
             // include unrelated events from outside a bounded initial sync.
             let inRange = event.row.start < range.upperBound && event.row.end > range.lowerBound
-            events[id] = inRange ? event : nil
+            if inRange {
+                events[id] = event
+                sourceBySlot[event.row.id] = id
+            }
+        }
+        if cursor == nil && (provider == .google || calendar.isDefault) {
+            throw ProviderFailure.incomplete
         }
         return ProviderWindow(calendar: calendar, range: range, events: events, cursor: cursor)
     }
@@ -92,14 +113,19 @@ extension ProviderClient {
         }
         let google = provider == .google
         let allDay = google ? start["date"] != nil : item["isAllDay"] as? Bool == true
+        if google {
+            guard allDay == (end["date"] != nil), allDay != (start["dateTime"] != nil),
+                  allDay != (end["dateTime"] != nil) else { throw ProviderFailure.incomplete }
+        }
         let lower = try eventDate(start, allDay: allDay)
         let upper = try eventDate(end, allDay: allDay)
-        guard upper >= lower else { throw ProviderFailure.incomplete }
+        guard upper > lower || (!allDay && upper == lower) else { throw ProviderFailure.incomplete }
         let title = item[google ? "summary" : "subject"] as? String ?? ""
         let location = google ? item["location"] as? String : (item["location"] as? Object)?["displayName"] as? String
         let version = item[google ? "etag" : "@odata.etag"] as? String
-        let id = ExternalCalendarSnapshot.opaqueID(calendar.id, sourceID)
-        let hasGuests = (item["attendees"] as? [Object])?.isEmpty == false || item["attendeesOmitted"] as? Bool == true
+        let id = try occurrenceID(item, calendarID: calendar.id, sourceID: sourceID)
+        let hasGuests = (item["attendees"] != nil && (item["attendees"] as? [Object])?.isEmpty != true) ||
+            item["attendeesOmitted"] as? Bool == true
         let guest: Bool
         let special: Bool
         let recurring: Bool
@@ -121,8 +147,6 @@ extension ProviderClient {
         } else {
             nil
         }
-        // Both providers identify the expanded exception/instance separately from
-        // its series. Never derive the ID from a title or a mutable start instant.
         let row = ExternalCalendarSnapshot.Event(id: id, title: title.isEmpty ? "Busy" : title, start: lower,
                                                  end: upper == lower ? lower.addingTimeInterval(60) : upper,
                                                  allDay: allDay, location: location, color: google ? "blue" : "purple")
@@ -135,6 +159,22 @@ extension ProviderClient {
         )
     }
 
+    private func occurrenceID(_ item: Object, calendarID: String, sourceID: String) throws -> String {
+        let google = provider == .google
+        if let master = item[google ? "recurringEventId" : "seriesMasterId"] as? String, !master.isEmpty {
+            if google, let original = item["originalStartTime"] as? Object {
+                let day = original["date"] != nil
+                let slot = try eventDate(original, allDay: day)
+                return ExternalCalendarSnapshot.opaqueID(calendarID, master, day ? "day" : "time", slot.ISO8601Format())
+            }
+            if !google, let original = item["originalStart"] as? String {
+                let slot = try ProviderDates.instant(original)
+                return ExternalCalendarSnapshot.opaqueID(calendarID, master, "time", slot.ISO8601Format())
+            }
+        }
+        return ExternalCalendarSnapshot.opaqueID(calendarID, sourceID)
+    }
+
     private func eventDate(_ object: Object, allDay: Bool) throws -> Date {
         if allDay, provider == .google, let date = object["date"] as? String {
             return try ProviderDates.day(date)
@@ -145,14 +185,17 @@ extension ProviderClient {
         }
         // We request UTC explicitly. Graph's dateTimeTimeZone normally carries
         // seven fractional digits and its zone in a separate field.
+        let hasOffset = string.hasSuffix("Z") || string.dropFirst(10).contains(where: { $0 == "+" || $0 == "-" })
+        guard allDay || hasOffset || object["timeZone"] as? String == "UTC"
+        else { throw ProviderFailure.invalidResponse }
+        let instant = try ProviderDates.instant(hasOffset ? string : string + "Z")
         if allDay {
+            // All-day Graph events are civil dates. Do not convert to the device
+            // zone, which would shift a midnight-UTC row into the previous day.
+            guard string.dropFirst(10).hasPrefix("T00:00:00") else { throw ProviderFailure.invalidResponse }
             return try ProviderDates.day(String(string.prefix(10)))
         }
-        if let result = try? ProviderDates.instant(string) {
-            return result
-        }
-        guard object["timeZone"] as? String == "UTC" else { throw ProviderFailure.invalidResponse }
-        return try ProviderDates.instant(string + "Z")
+        return instant
     }
 
     /// Check current rights even for inserts. For mutations also reread the exact
@@ -173,12 +216,13 @@ extension ProviderClient {
             path.append(original.sourceID)
             let current = try await request(url(path))
             guard current["id"] as? String == original.sourceID,
-                  original.row.id == ExternalCalendarSnapshot.opaqueID(calendar.id, original.sourceID),
                   current[google ? "etag" : "@odata.etag"] as? String == version,
                   current["status"] as? String != "cancelled", current["isCancelled"] as? Bool != true else {
                 throw ProviderFailure.conflict
             }
-            _ = try occurrence(current, calendar: calendar, sourceID: original.sourceID).requireMutable(in: updated)
+            let remote = try occurrence(current, calendar: calendar, sourceID: original.sourceID)
+            guard remote.row.id == original.row.id else { throw ProviderFailure.conflict }
+            _ = try remote.requireMutable(in: updated)
         }
         try await authorizeWrite()
         if deleting {
@@ -215,10 +259,18 @@ extension ProviderClient {
             }
         }
         if original?.start != draft.start || original?.end != draft.end || original?.allDay != draft.allDay {
-            func timestamp(_ date: Date) -> [String: String] {
+            func timestamp(_ date: Date) -> Object {
                 if google {
-                    return draft.allDay ? ["date": ProviderDates.day(date)] :
+                    var value: Object = draft.allDay ? ["date": ProviderDates.day(date)] :
                         ["dateTime": date.ISO8601Format(), "timeZone": "UTC"]
+                    // A nested PATCH otherwise retains the incompatible old field.
+                    if let original, original.allDay != draft.allDay {
+                        value[draft.allDay ? "dateTime" : "date"] = NSNull()
+                        if draft.allDay {
+                            value["timeZone"] = NSNull()
+                        }
+                    }
+                    return value
                 }
                 return ["dateTime": String(date.ISO8601Format().dropLast()), "timeZone": "UTC"]
             }

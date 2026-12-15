@@ -36,11 +36,15 @@
                 response = ["items": [["id": "work", "summary": "Studio", "accessRole": "owner", "primary": true],
                                       ["id": "community", "summary": "Community", "accessRole": "reader"]]]
             case ("GET", "events"):
-                response = ["items": [["id": "review", "etag": "\"v1\"", "organizer": ["self": true],
-                                       "summary": "Design review", "location": "Reading room",
-                                       "start": ["dateTime": "2026-03-12T13:30:00Z"],
-                                       "end": ["dateTime": "2026-03-12T14:30:00Z"],
-                                       "recurringEventId": "series"]]]
+                response = [
+                    "nextSyncToken": "cursor",
+                    "items": [["id": "review", "etag": "\"v1\"", "organizer": ["self": true],
+                               "summary": "Design review",
+                               "location": "Reading room",
+                               "start": ["dateTime": "2026-03-12T13:30:00Z"],
+                               "end": ["dateTime": "2026-03-12T14:30:00Z"],
+                               "recurringEventId": "series"]],
+                ]
             default:
                 XCTFail("Unexpected request in screen capture")
                 throw ProviderFailure.offline

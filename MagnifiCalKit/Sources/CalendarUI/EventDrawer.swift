@@ -406,6 +406,7 @@ struct EventDrawer: View {
 
     @FocusState private var fieldFocus: DrawerField? // the keyboard-focused drawer control (mirrors ui.drawerFocus)
     @State private var showProviderEditor = false
+    @State private var showInvite = false
     @State private var kind: ItemKind2 = .timed
     @State private var title = ""
     @State private var titleOriginal = "" // title at edit-start — restored if left blank
@@ -1460,6 +1461,15 @@ struct EventDrawer: View {
                 .drawerRingAnchor(.noteScope)
             }
             Spacer(minLength: 0)
+            if !imported {
+                Button { showInvite = true } label: {
+                    Label("Invite guests", systemImage: "envelope")
+                }
+                .buttonStyle(.plain).labelStyle(.iconOnly).help("Invite guests")
+                .sheet(isPresented: $showInvite) {
+                    InvitationComposer(engine: engine, boxID: id)
+                }
+            }
             // The footer button: a revealed hidden imported event → Unhide (eye, direct, non-destructive);
             // otherwise Delete (trash) / Hide (eye.slash) via the app-level confirm dialog. (The Delete KEY
             // on a hidden event instead shows the info-only "already hidden" dialog — see requestDeleteFromDrawer.)
