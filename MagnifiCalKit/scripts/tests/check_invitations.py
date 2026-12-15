@@ -133,6 +133,13 @@ def check(directory):
             start += timedelta(days=int(revision != 0))
             assert event.decoded("DTSTART") == start
             assert event.decoded("DTEND") == start + duration
+            if revision == 0:
+                copy = Calendar.from_ical((directory / f"{kind}-mail-copy.ics").read_bytes())
+                assert "METHOD" not in copy
+                (item,) = copy.walk("VEVENT")
+                assert not item.errors and "ORGANIZER" not in item and "ATTENDEE" not in item
+                for field in ("UID", "DTSTART", "DTEND", "SUMMARY", "DESCRIPTION", "LOCATION"):
+                    assert item.decoded(field) == event.decoded(field)
             if method == "REQUEST":
                 for attendee in attendees:
                     assert attendee.params["PARTSTAT"] == "NEEDS-ACTION"
@@ -142,7 +149,7 @@ def check(directory):
                     replies += 1
             else:
                 assert all("RSVP" not in attendee.params for attendee in attendees)
-    print(f"Verified {len(seen_ids)} paired .eml/.ics exports and {replies} synthetic replies")
+    print(f"Verified {len(seen_ids)} paired .eml/.ics exports, two Mail attachments and {replies} synthetic replies")
 
 
 if __name__ == "__main__":

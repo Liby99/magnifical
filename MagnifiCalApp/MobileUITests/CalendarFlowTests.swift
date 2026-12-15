@@ -128,9 +128,10 @@
 
             // Files lives in a separate process. Its top-left Cancel reports a valid
             // frame even when XCTest reports both it and the covered composer as unhittable.
+            // The 13-inch picker is wider but starts below the covered invitation sheet.
             let controls = app.buttons.matching(identifier: "Cancel").allElementsBoundByAccessibilityElement
-            let frames = controls.map(\.frame).filter { !$0.isEmpty }
-            guard let close = frames.min(by: { $0.minY < $1.minY }) else {
+            let frames = controls.filter { $0.identifier != "invite-cancel" }.map(\.frame).filter { !$0.isEmpty }
+            guard let close = frames.min(by: { $0.minX < $1.minX }) else {
                 XCTFail("Missing Files picker close button")
                 return
             }
@@ -138,6 +139,33 @@
                 .withOffset(CGVector(dx: close.midX - app.frame.minX, dy: close.midY - app.frame.minY)).tap()
             XCTAssertTrue(filename.waitForNonExistence(timeout: 5))
             XCTAssertTrue(app.buttons["invite-export-email"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
+
+        /// A dedicated simulator has no Mail account. Compose must preserve
+        /// the typed fields and offer a calendar export without SMTP setup.
+        func testInvitationWithMailUnavailable() {
+            tap("new-event")
+            title("Studio")
+            tap("entry-save")
+            find("Studio")
+            tap("invite-guests")
+            let recipient = app.descendants(matching: .any)["invite-to"].firstMatch
+            XCTAssertTrue(recipient.waitForExistence(timeout: 6))
+            recipient.tap()
+            recipient.typeText("Alex <alex@example.invalid>")
+            capture("Compose for Apple Mail")
+            tap("invite-compose")
+            let alert = app.alerts["Check invitation"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 6))
+            let reason = NSPredicate(format: "label CONTAINS 'Apple Mail'")
+            XCTAssertTrue(alert.staticTexts.containing(reason).firstMatch.exists)
+            alert.buttons["OK"].tap()
+            tap("invite-review")
+            XCTAssertTrue(app.buttons["invite-export-calendar"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["invite-export-email"].exists)
+            XCTAssertFalse(app.buttons["invite-send"].exists)
+            XCTAssertTrue(app.staticTexts["invite-preview"].label.contains("Hi Alex,"))
+            capture("Calendar attachment without an organizer")
         }
 
         func testInvitationReviewAndExport() {
@@ -177,7 +205,7 @@
                 XCTAssertTrue(save.waitForNonExistence(timeout: 5))
             }
             tap("invite-back")
-            tap("Cancel")
+            tap("invite-cancel")
             tap("Discard")
             XCTAssertTrue(app.buttons["entry-edit"].waitForExistence(timeout: 5))
         }

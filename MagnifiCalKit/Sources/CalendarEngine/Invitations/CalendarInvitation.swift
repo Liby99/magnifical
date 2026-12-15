@@ -29,7 +29,14 @@ public struct InvitationOccurrence: Equatable, Sendable {
         if let end {
             let through = allDay ? end.addingTimeInterval(-86400) : end
             if through > start {
-                text += " – " + label(through)
+                var calendar = style.calendar
+                calendar.timeZone = timeZone
+                if !allDay, !offsetChanges, calendar.isDate(start, inSameDayAs: through) {
+                    let endTime = Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone)
+                    text += " – " + through.formatted(endTime)
+                } else {
+                    text += " – " + label(through)
+                }
             }
         }
         return text + (allDay ? " · All day" : " · " + timeZone.identifier)
@@ -121,24 +128,14 @@ public struct InvitationMessage: Equatable, Sendable {
                 sequence: Int = 0, scope: CancellationScope = .entireMeeting, now: Date = Date()) throws {
         let from = sender.trimmingCharacters(in: .whitespaces)
         guard InvitationFormat.mailbox(from) else { throw InvitationError.sender }
-        let addresses = try InvitationFormat.guests(guests, sender: from)
+        let people = try InvitationFormat.guests(guests, sender: from)
+        let addresses = people.map(\.address)
         let cleanSubject = subject.trimmingCharacters(in: .whitespaces)
         guard InvitationFormat.singleLine(cleanSubject) else { throw InvitationError.subject }
-        guard InvitationFormat.singleLine(occurrence.uid) else { throw InvitationError.invalidText }
         guard sequence >= (method == .cancel ? 1 : 0), sequence <= Int(Int32.max) else {
             throw InvitationError.revision
         }
         guard method == .cancel || scope == .entireMeeting else { throw InvitationError.removeGuests }
-        guard occurrence.start.timeIntervalSinceReferenceDate.isFinite, now.timeIntervalSinceReferenceDate.isFinite,
-              occurrence.end.map({ $0.timeIntervalSinceReferenceDate.isFinite && $0 > occurrence.start }) ?? true
-        else { throw InvitationError.invalidDate }
-        if occurrence.allDay {
-            let utc = CalendarEntryDraft.calendar
-            guard let end = occurrence.end, utc.startOfDay(for: occurrence.start) == occurrence.start,
-                  utc.startOfDay(for: end) == end else { throw InvitationError.invalidDate }
-        } else if TimeZone(identifier: DeadlineTZ.iana(occurrence.zone)) == nil {
-            throw InvitationError.invalidDate
-        }
         removesGuests = scope == .selectedGuests
         eventUID = occurrence.uid
         self.sender = from
@@ -147,35 +144,12 @@ public struct InvitationMessage: Equatable, Sendable {
         self.sequence = sequence
         self.subject = cleanSubject
         let crlf = "\r\n"
-        let title = try InvitationFormat.escape(occurrence.title)
-        let uid = try InvitationFormat.escape(occurrence.uid)
-        var lines = ["BEGIN:VCALENDAR", "PRODID:-//MagnifiCal//Calendar Invitations//EN",
-                     "VERSION:2.0", "CALSCALE:GREGORIAN", "METHOD:" + method.rawValue,
-                     "BEGIN:VEVENT", "UID:" + uid, "DTSTAMP:" + InvitationFormat.timestamp(now),
-                     "SEQUENCE:\(sequence)", "ORGANIZER:" + InvitationFormat.mailto(from)]
         let attendee = method == .cancel ? "ATTENDEE" : "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE"
-        lines += addresses.map { attendee + ":" + InvitationFormat.mailto($0) }
-        func value(_ date: Date) -> String {
-            occurrence.allDay ? ";VALUE=DATE:" + InvitationFormat.date(date) : ":" + InvitationFormat.timestamp(date)
-        }
-        lines.append("DTSTART" + value(occurrence.start))
-        if let end = occurrence.end {
-            lines.append("DTEND" + value(end))
-        }
-        lines.append("SUMMARY:" + title)
-        if !location.isEmpty {
-            try lines.append("LOCATION:" + (InvitationFormat.escape(location)))
-        }
-        if !body.isEmpty {
-            try lines.append("DESCRIPTION:" + (InvitationFormat.escape(body)))
-        }
-        // RFC 5546 §3.2.5 requires CANCELLED only for the meeting itself.
-        // A targeted removal must omit STATUS and name just the removed guests.
-        if !removesGuests {
-            lines.append(method == .cancel ? "STATUS:CANCELLED" : "STATUS:CONFIRMED")
-        }
-        lines += ["END:VEVENT", "END:VCALENDAR"]
-        let ics = lines.map(InvitationFormat.fold).joined(separator: crlf) + crlf
+        let participants = ["SEQUENCE:\(sequence)", "ORGANIZER:" + InvitationFormat.mailto(from)] +
+            people.map { attendee + $0.commonName + ":" + InvitationFormat.mailto($0.address) }
+        let ics = try InvitationFormat.calendar(occurrence, now: now, body: body, location: location,
+                                                method: method, participants: participants,
+                                                removesGuests: removesGuests)
         calendar = ics
         let prefix: String = if removesGuests {
             "Your invitation was withdrawn"
@@ -184,9 +158,8 @@ public struct InvitationMessage: Equatable, Sendable {
         } else {
             sequence == 0 ? "Invitation" : "Updated invitation"
         }
-        let parts = [prefix + " · " + occurrence.title, occurrence.when, location, body]
-        let text = InvitationFormat.normalized(parts.filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n")
-            .replacingOccurrences(of: "\n", with: crlf)
+        let text = InvitationFormat.message(occurrence, prefix: prefix, location: location, body: body,
+                                            guests: people).replacingOccurrences(of: "\n", with: crlf)
         self.text = text
         let boundary = "MagnifiCal-" + UUID().uuidString
         let fields = [
@@ -209,6 +182,62 @@ public struct InvitationMessage: Equatable, Sendable {
 }
 
 enum InvitationFormat {
+    /// A plain calendar copy uses the same time, escaping and privacy rules as an
+    /// invitation, but has no scheduling method, organizer or attendees.
+    static func calendar(_ occurrence: InvitationOccurrence, now: Date, body: String, location: String,
+                         method: InvitationMessage.Method? = nil, participants: [String] = [],
+                         removesGuests: Bool = false) throws -> String {
+        guard singleLine(occurrence.uid) else { throw InvitationError.invalidText }
+        guard occurrence.start.timeIntervalSinceReferenceDate.isFinite, now.timeIntervalSinceReferenceDate.isFinite,
+              occurrence.end.map({ $0.timeIntervalSinceReferenceDate.isFinite && $0 > occurrence.start }) ?? true
+        else { throw InvitationError.invalidDate }
+        if occurrence.allDay {
+            let utc = CalendarEntryDraft.calendar
+            guard let end = occurrence.end, utc.startOfDay(for: occurrence.start) == occurrence.start,
+                  utc.startOfDay(for: end) == end else { throw InvitationError.invalidDate }
+        } else if TimeZone(identifier: DeadlineTZ.iana(occurrence.zone)) == nil {
+            throw InvitationError.invalidDate
+        }
+        let title = try escape(occurrence.title)
+        var lines = ["BEGIN:VCALENDAR", "PRODID:-//MagnifiCal//Calendar Invitations//EN",
+                     "VERSION:2.0", "CALSCALE:GREGORIAN"]
+        if let method {
+            lines.append("METHOD:" + method.rawValue)
+        }
+        lines += try ["BEGIN:VEVENT", "UID:" + escape(occurrence.uid), "DTSTAMP:" + timestamp(now)]
+        lines += participants
+        func value(_ date: Date) -> String {
+            occurrence.allDay ? ";VALUE=DATE:" + InvitationFormat.date(date) : ":" + InvitationFormat.timestamp(date)
+        }
+        lines.append("DTSTART" + value(occurrence.start))
+        if let end = occurrence.end {
+            lines.append("DTEND" + value(end))
+        }
+        lines.append("SUMMARY:" + title)
+        if !location.isEmpty {
+            try lines.append("LOCATION:" + (InvitationFormat.escape(location)))
+        }
+        if !body.isEmpty {
+            try lines.append("DESCRIPTION:" + (InvitationFormat.escape(body)))
+        }
+        // RFC 5546 §3.2.5 requires CANCELLED only for the meeting itself.
+        if !removesGuests {
+            lines.append(method == .cancel ? "STATUS:CANCELLED" : "STATUS:CONFIRMED")
+        }
+        lines += ["END:VEVENT", "END:VCALENDAR"]
+        return lines.map(fold).joined(separator: "\r\n") + "\r\n"
+    }
+
+    static func message(_ occurrence: InvitationOccurrence, prefix: String, location: String, body: String,
+                        guests: [Guest]) -> String {
+        let names = guests.compactMap(\.name)
+        let greeting = names.count == guests.count ? "Hi " + names.formatted(.list(type: .and)) + "," : ""
+        let details = [prefix + " · " + occurrence.title, occurrence.when, location]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        let parts = [greeting, body, details]
+        return normalized(parts.filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n")
+    }
+
     static func singleLine(_ text: String) -> Bool {
         !text.isEmpty && text.unicodeScalars.allSatisfy {
             $0.properties.generalCategory != .control && !$0.properties.isBidiControl &&
@@ -239,16 +268,40 @@ enum InvitationFormat {
         }
     }
 
-    static func guests(_ value: String, sender: String) throws -> [String] {
+    struct Guest {
+        let name: String?
+        let address: String
+
+        var commonName: String {
+            guard let name else { return "" }
+            // RFC 6868 quoted parameter value. Names never enter mail headers.
+            let encoded = name.replacingOccurrences(of: "^", with: "^^")
+                .replacingOccurrences(of: "\"", with: "^'")
+            return ";CN=\"" + encoded + "\""
+        }
+    }
+
+    /// Accept bare addresses and Name <address>. Only a validated mailbox is
+    /// passed to the mail app or SMTP envelope, never a free-form address list.
+    static func guests(_ value: String, sender: String? = nil) throws -> [Guest] {
         var seen = Set<String>()
-        var result = [String]()
+        var result = [Guest]()
         for part in value.split(whereSeparator: { $0 == "," || $0 == ";" }) {
-            let address = part.trimmingCharacters(in: .whitespaces)
-            guard mailbox(address), sender.lowercased() != address.lowercased() else {
+            var address = part.trimmingCharacters(in: .whitespaces)
+            var name: String?
+            if let bracket = address.firstIndex(of: "<"), address.last == ">" {
+                let label = address[..<bracket].trimmingCharacters(in: .whitespaces)
+                guard singleLine(label), !label.contains(">"), !label.contains("@") else {
+                    throw InvitationError.recipients
+                }
+                name = label
+                address = address[address.index(after: bracket)...].dropLast().trimmingCharacters(in: .whitespaces)
+            }
+            guard mailbox(address), sender?.lowercased() != address.lowercased() else {
                 throw InvitationError.recipients
             }
             if seen.insert(address.lowercased()).inserted {
-                result.append(address)
+                result.append(Guest(name: name, address: address))
             }
         }
         guard !result.isEmpty else { throw InvitationError.recipients }

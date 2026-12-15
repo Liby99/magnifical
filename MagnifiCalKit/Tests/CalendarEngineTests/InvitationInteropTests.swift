@@ -216,6 +216,7 @@ final class InvitationInteropTests: XCTestCase {
                                                  method: revision < 2 ? .request : .cancel, sequence: revision,
                                                  scope: revision == 2 ? .selectedGuests : .entireMeeting,
                                                  now: stamp.addingTimeInterval(Double(revision)))
+                XCTAssertEqual(InvitationMailDraft(invitation: mail).attachment, Data(mail.calendar.utf8))
                 XCTAssertTrue(mail.calendar.contains("SEQUENCE:\(revision)\r\n"))
                 XCTAssertTrue(mail.calendar.contains("UID:\(occurrence.uid)\r\n"))
                 if !allDay, revision == 0 {
@@ -232,6 +233,11 @@ final class InvitationInteropTests: XCTestCase {
                 if let path, !path.isEmpty {
                     let directory = URL(fileURLWithPath: path, isDirectory: true)
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    if revision == 0 {
+                        let copy = try InvitationMailDraft(copyOf: occurrence, guests: to, subject: subject,
+                                                           body: body, location: location, now: stamp)
+                        try copy.attachment.write(to: directory.appendingPathComponent("\(kind)-mail-copy.ics"))
+                    }
                     for (suffix, value) in [("eml", mail.email), ("ics", mail.calendar)] {
                         let file = directory.appendingPathComponent("\(kind)-\(scenario).\(suffix)")
                         try Data(value.utf8).write(to: file, options: .atomic)

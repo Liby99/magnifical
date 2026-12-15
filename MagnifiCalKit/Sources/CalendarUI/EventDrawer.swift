@@ -1484,7 +1484,8 @@ struct EventDrawer: View {
                 }
                 .buttonStyle(.plain).labelStyle(.iconOnly).help("Invite guests")
                 .sheet(isPresented: $showInvite) {
-                    InvitationComposer(engine: engine, boxID: id)
+                    InvitationComposer(engine: engine, boxID: occKey.isEmpty ? id : occKey,
+                                       openMail: InvitationMailService.compose)
                 }
             }
             // The footer button: a revealed hidden imported event → Unhide (eye, direct, non-destructive);

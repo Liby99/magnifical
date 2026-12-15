@@ -65,6 +65,61 @@ final class CalendarInvitationTests: XCTestCase {
         XCTAssertEqual(parsed.events.count, 1)
     }
 
+    func testMailDraftWithoutFromIsPrivateAndImportsOneTimedEvent() throws {
+        let (engine, occurrence) = try fixture()
+        let draft = try InvitationMailDraft(copyOf: occurrence,
+                                            guests: "Alex Chen <a@example.invalid>, A@example.invalid",
+                                            subject: "  Meet me there  ", body: "Bring a map.\r\nSee you there.",
+                                            location: "Pier 1")
+        XCTAssertEqual(draft.recipients, ["a@example.invalid"])
+        XCTAssertEqual(draft.subject, "Meet me there")
+        XCTAssertTrue(draft.body.hasPrefix("Hi Alex Chen,\n\n"))
+        XCTAssertTrue(draft.body.contains(occurrence.when))
+        XCTAssertTrue(draft.body.contains("\n\nBring a map.\nSee you there.\n\nInvitation · "))
+        XCTAssertTrue(draft.body.hasSuffix("\nPier 1\n"))
+        let ics = try XCTUnwrap(String(data: draft.attachment, encoding: .utf8))
+        for privateString in ["ATTENDEE", "ORGANIZER", "METHOD:", "example.invalid", "Private medical", "RRULE"] {
+            XCTAssertFalse(ics.contains(privateString))
+        }
+        XCTAssertFalse(draft.body.contains("Private medical"))
+        XCTAssertTrue(ics.contains("DTSTART:20270101T043000Z\r\nDTEND:20270101T063000Z"))
+        XCTAssertTrue(ics.contains("DESCRIPTION:Bring a map.\\nSee you there."))
+        let imported = ICSImport.items(from: ics, provenance: "Test")
+        XCTAssertEqual(imported.events.map(\.title), [occurrence.title])
+        XCTAssertNil(try engine.lastInvitation(for: occurrence))
+    }
+
+    func testAppleMailDraftKeepsCalendarBytesAndNamesOutOfAddressHeaders() throws {
+        let (engine, event) = try fixture(.band)
+        let mail = try InvitationMessage(occurrence: event, sender: "owner@example.invalid",
+                                         guests: "Alex \"A\" ^ Lee <a@example.invalid>, 林 <b@example.invalid>",
+                                         subject: "Review", body: "See you there")
+        let draft = InvitationMailDraft(invitation: mail)
+        XCTAssertEqual(draft.attachment, Data(mail.calendar.utf8))
+        XCTAssertEqual(draft.subject, "Review")
+        XCTAssertEqual(draft.recipients, ["a@example.invalid", "b@example.invalid"])
+        XCTAssertTrue(draft.body.contains("林"))
+        let ics = mail.calendar.replacingOccurrences(of: "\r\n ", with: "")
+        XCTAssertTrue(ics.contains("RSVP=TRUE;CN=\"Alex ^'A^' ^^ Lee\":mailto:a@example.invalid"))
+        XCTAssertTrue(ics.contains("RSVP=TRUE;CN=\"林\":mailto:b@example.invalid"))
+        XCTAssertTrue(ics.contains("DTSTART;VALUE=DATE:20261231\r\nDTEND;VALUE=DATE:20270102"))
+        XCTAssertFalse(mail.email.contains("Alex"))
+        XCTAssertNil(try engine.lastInvitation(for: event))
+    }
+
+    func testMailDraftRejectsMalformedDisplayAddressesAndHeaders() throws {
+        let (_, event) = try fixture()
+        for value in ["A <a@example.invalid> extra", "A <a@example.invalid", "A <a@example.invalid>>",
+                      "Hi\r\nBcc: <a@example.invalid>", "other@example.invalid <a@example.invalid>",
+                      "A\u{202e} <a@example.invalid>", "not an address", "", "A < >"] {
+            XCTAssertThrowsError(try InvitationMailDraft(copyOf: event, guests: value, subject: "Hello", body: ""))
+        }
+        XCTAssertThrowsError(try InvitationMailDraft(copyOf: event, guests: "a@example.invalid",
+                                                     subject: "Hello\nBcc: b@example.invalid", body: ""))
+        XCTAssertThrowsError(try InvitationMessage(occurrence: event, sender: "a@example.invalid",
+                                                   guests: "Alex <A@example.invalid>", subject: "Hello", body: ""))
+    }
+
     func testCancellationRetainsUIDAndAllDayEndIsExclusive() throws {
         let (_, day) = try fixture(.band)
         let message = try InvitationMessage(occurrence: day, sender: "a@example.invalid", guests: "b@example.invalid",
@@ -139,6 +194,10 @@ final class CalendarInvitationTests: XCTestCase {
         XCTAssertNotEqual(first.uid, selected.uid)
         XCTAssertEqual(InvitationFormat.timestamp(first.start), "20260301T140000Z")
         XCTAssertEqual(InvitationFormat.timestamp(selected.start), "20260308T130000Z")
+        let mail = try InvitationMailDraft(copyOf: selected, guests: "a@example.invalid", subject: "Lesson", body: "")
+        let ics = String(decoding: mail.attachment, as: UTF8.self)
+        XCTAssertTrue(ics.contains("DTSTART:20260308T130000Z"))
+        XCTAssertFalse(ics.contains("RRULE"))
         XCTAssertNil(engine.invitationOccurrence(for: "external-unknown"))
     }
 }

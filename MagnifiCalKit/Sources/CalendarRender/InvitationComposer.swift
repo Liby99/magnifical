@@ -1,9 +1,12 @@
 import CalendarEngine
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+    import MessageUI
+#endif
 
-/// Compose an independent iTIP invitation for a saved local occurrence.
-/// Review is always a separate step. The send button only exists in that step.
+/// Compose opens a draft in Apple Mail. Only the separate Review flow can
+/// submit through a configured outgoing server.
 public struct InvitationComposer: View {
     let engine: CalendarEngine
     let boxID: String
@@ -35,6 +38,8 @@ public struct InvitationComposer: View {
     @State private var remember = false
     @State private var showingServer = false
     @State private var loading = false
+    @State private var advanced = false
+    @State private var openingMail = false
     @State private var preview: Preview?
     @State private var error: String?
     @State private var loaded = false
@@ -43,71 +48,111 @@ public struct InvitationComposer: View {
 
     private struct Preview: Identifiable {
         let id = UUID()
-        let mail: InvitationMessage
+        let draft: InvitationMailDraft
+        let mail: InvitationMessage?
         let occurrence: InvitationOccurrence
         let account: InvitationMailAccount
     }
 
-    public init(engine: CalendarEngine, boxID: String) {
-        self.engine = engine
-        self.boxID = boxID
-    }
+    #if os(macOS)
+        private let openMail: @MainActor (InvitationMailDraft) async throws -> Void
+
+        public init(engine: CalendarEngine, boxID: String,
+                    openMail: @escaping @MainActor (InvitationMailDraft) async throws -> Void) {
+            self.engine = engine
+            self.boxID = boxID
+            self.openMail = openMail
+        }
+    #else
+        @Environment(\.horizontalSizeClass) private var widthClass
+        @State private var mobileMail: Preview?
+        @State private var mailResult: MFMailComposeResult?
+
+        public init(engine: CalendarEngine, boxID: String) {
+            self.engine = engine
+            self.boxID = boxID
+        }
+    #endif
 
     public var body: some View {
         Group {
             #if os(macOS)
                 VStack(spacing: 0) {
-                    HStack { Text("Invite guests").font(.headline); Spacer() }.padding()
+                    HStack {
+                        Text("Invite guests").font(.headline)
+                        Spacer()
+                        Label("invite.ics · \(attachmentLabel)", systemImage: "paperclip")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }.padding()
                     form
                     Divider()
-                    HStack { cancelButton; Spacer(); reviewButton }.padding()
+                    HStack {
+                        cancelButton.labelStyle(.titleOnly)
+                        Spacer()
+                        if openingMail {
+                            ProgressView().controlSize(.small)
+                        }
+                        reviewButton
+                        composeButton.buttonStyle(.borderedProminent)
+                    }.padding()
                 }
-                .frame(width: 540, height: 600)
+                .frame(width: 520, height: 500)
             #else
                 NavigationStack {
                     form
-                        .navigationTitle("Invite guests")
+                        .navigationTitle(widthClass == .compact ? "Invite" : "Invite guests")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
-                            ToolbarItem(placement: .cancellationAction) { cancelButton }
-                            ToolbarItem(placement: .confirmationAction) { reviewButton }
+                            ToolbarItem(placement: .cancellationAction) { cancelButton.labelStyle(.iconOnly) }
+                            ToolbarItem(placement: .primaryAction) { reviewButton }
+                            ToolbarItem(placement: .confirmationAction) { composeButton }
                         }
                 }
             #endif
         }
         .tint(Theme.accent)
-        .interactiveDismissDisabled(edited)
-        .onAppear {
-            if !loaded {
-                load()
+        .disabled(openingMail)
+        .interactiveDismissDisabled(edited || openingMail)
+        #if os(iOS)
+            .sheet(item: $mobileMail, onDismiss: finishMobileMail) { value in
+                InvitationMailController(draft: value.draft, sender: value.mail?.sender) { result in
+                    mailResult = result
+                    mobileMail = nil
+                }
             }
-        }
-        .alert("Discard this invitation?", isPresented: $discard) {
-            Button("Keep editing", role: .cancel) {}
-            Button("Discard", role: .destructive) { dismiss() }
-        }
-        .alert("Check invitation", isPresented: Binding(get: { error != nil }, set: {
-            if !$0 {
-                error = nil
+        #endif
+            .onAppear {
+                if !loaded {
+                    load()
+                }
             }
-        })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(error ?? "") }
-        .sheet(item: $preview) { value in
-            InvitationReview(mail: value.mail, server: value.account.host,
-                             canSend: !CalendarEngine.isDemoMode && scope != nil && showingServer) {
-                _ = try await engine.sendInvitation(value.mail, from: value.account, occurrence: value.occurrence,
-                                                    boxID: boxID, expectedScope: scope,
-                                                    previous: receipt, remember: remember)
-            } done: {
-                preview = nil
-                dismiss()
+            .alert("Discard this invitation?", isPresented: $discard) {
+                Button("Keep editing", role: .cancel) {}
+                Button("Discard", role: .destructive) { dismiss() }
             }
-        }
+            .alert("Check invitation", isPresented: Binding(get: { error != nil }, set: {
+                if !$0 {
+                    error = nil
+                }
+            })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(error ?? "") }
+            .sheet(item: $preview) { value in
+                InvitationReview(draft: value.draft, mail: value.mail, server: value.account.host,
+                                 canSend: !CalendarEngine.isDemoMode && scope != nil && showingServer) {
+                    guard let mail = value.mail else { throw InvitationError.sender }
+                    _ = try await engine.sendInvitation(mail, from: value.account, occurrence: value.occurrence,
+                                                        boxID: boxID, expectedScope: scope,
+                                                        previous: receipt, remember: remember)
+                } done: {
+                    preview = nil
+                    dismiss()
+                }
+            }
     }
 
     private var cancelButton: some View {
-        Button("Cancel") {
+        Button("Cancel", systemImage: "xmark") {
             if edited {
                 discard = true
             } else {
@@ -115,6 +160,7 @@ public struct InvitationComposer: View {
             }
         }
         .keyboardShortcut(.cancelAction)
+        .accessibilityIdentifier("invite-cancel")
     }
 
     private var targetGuests: String {
@@ -138,49 +184,139 @@ public struct InvitationComposer: View {
                 }))
             }
         } else {
-            addressField("To", text: action == .removeGuests ? $removalRecipients : $guests)
-                .accessibilityIdentifier("invite-to")
+            addressField("To", text: action == .removeGuests ? $removalRecipients : $guests,
+                         prompt: "Alex Chen <alex@example.com>", id: "invite-to")
         }
     }
 
-    private var reviewButton: some View {
-        Button("Review") {
+    private var canOmitOrganizer: Bool {
+        receipt == nil && action == .request && sequence == 0 && !showingServer
+    }
+
+    private var calendarCopy: Bool {
+        canOmitOrganizer && account.address.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private var attachmentLabel: String {
+        switch action {
+        case .removeGuests: "Guest removal"
+        case .cancel: "Meeting cancellation"
+        case .request:
+            if calendarCopy {
+                "Calendar copy"
+            } else if sequence == 0 {
+                "RSVP request"
+            } else {
+                "Meeting update"
+            }
+        }
+    }
+
+    /// Both buttons validate the originally selected occurrence, even if the
+    /// calendar changed or a submission completed while this sheet was open.
+    private func prepare() throws -> Preview {
+        guard let event, engine.invitationOccurrence(for: boxID) == event,
+              try engine.lastInvitation(for: event) == receipt else { throw InvitationError.changed }
+        if calendarCopy {
+            let draft = try InvitationMailDraft(copyOf: event, guests: targetGuests, subject: subject,
+                                                body: bodyText, location: location)
+            return Preview(draft: draft, mail: nil, occurrence: event, account: account)
+        }
+        let mail = try InvitationMessage(occurrence: event, sender: account.address, guests: targetGuests,
+                                         subject: subject, body: bodyText, location: location,
+                                         method: action == .request ? .request : .cancel, sequence: sequence,
+                                         scope: action == .removeGuests ? .selectedGuests : .entireMeeting)
+        try mail.validate(previous: receipt)
+        var sender = account
+        sender.address = mail.sender
+        return Preview(draft: InvitationMailDraft(invitation: mail), mail: mail, occurrence: event, account: sender)
+    }
+
+    private var composeButton: some View {
+        Button("Compose") {
+            guard !openingMail else { return }
             do {
-                guard let event, engine.invitationOccurrence(for: boxID) == event,
-                      try engine.lastInvitation(for: event) == receipt else { throw InvitationError.changed }
-                let mail = try InvitationMessage(occurrence: event, sender: account.address,
-                                                 guests: targetGuests,
-                                                 subject: subject, body: bodyText, location: location,
-                                                 method: action == .request ? .request : .cancel, sequence: sequence,
-                                                 scope: action == .removeGuests ? .selectedGuests : .entireMeeting)
-                try mail.validate(previous: receipt)
-                var sender = account
-                sender.address = mail.sender
-                preview = Preview(mail: mail, occurrence: event, account: sender)
+                let value = try prepare()
+                #if os(macOS)
+                    openingMail = true
+                    Task { @MainActor in
+                        defer { openingMail = false }
+                        do {
+                            try await openMail(value.draft)
+                            dismiss()
+                        } catch CocoaError.userCancelled {
+                            // Keep the typed invitation available for editing.
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
+                    }
+                #else
+                    guard MFMailComposeViewController.canSendMail() else {
+                        error = "Set up Apple Mail on this device or choose Review to export invite.ics."
+                        return
+                    }
+                    mobileMail = value
+                #endif
             } catch { self.error = error.localizedDescription }
         }
         .disabled(event == nil || loading)
-        .accessibilityIdentifier("invite-review")
+        .accessibilityIdentifier("invite-compose")
+        .help("Open an editable Apple Mail draft with invite.ics attached")
         .keyboardShortcut(.defaultAction)
+    }
+
+    #if os(iOS)
+        private func finishMobileMail() {
+            defer { mailResult = nil }
+            switch mailResult {
+            case .sent, .saved: dismiss()
+            case .failed: error = "Mail couldn’t finish the message. Check your drafts before trying again."
+            default: break
+            }
+        }
+    #endif
+
+    private var reviewButton: some View {
+        Button("Review") {
+            do { preview = try prepare() }
+            catch { self.error = error.localizedDescription }
+        }
+        .disabled(event == nil || loading)
+        .accessibilityIdentifier("invite-review")
+        .help("Preview the invitation and export files")
     }
 
     private var form: some View {
         Form {
             if let event {
                 Section {
-                    Text(event.title).font(.headline)
-                    Label(event.when, systemImage: "calendar").font(.subheadline)
-                    if event.singleOccurrence {
-                        Text("Guests will receive only this occurrence.").font(.caption)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(event.title).font(.headline)
+                        Label(event.when, systemImage: "calendar").font(.subheadline)
+                        #if os(iOS)
+                            Label("invite.ics · \(attachmentLabel)", systemImage: "paperclip")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        #endif
+                        if event.singleOccurrence {
+                            Text("Only this occurrence will be attached.").font(.caption)
+                        }
                     }
                 }
                 Section {
-                    addressField("From", text: $account.address).accessibilityIdentifier("invite-from")
                     recipients
+                    addressField(
+                        "From",
+                        text: $account.address,
+                        prompt: canOmitOrganizer ? "Your email for RSVPs (optional)" : "Organizer email",
+                        id: "invite-from"
+                    )
                     TextField("Subject", text: $subject).accessibilityIdentifier("invite-subject")
                     TextField("Location", text: $location)
                     TextField("Message", text: $bodyText, axis: .vertical)
                         .lineLimit(3 ... 12).accessibilityIdentifier("invite-message")
+                    #if os(macOS)
+                        deliveryDisclosure(event)
+                    #endif
                 } footer: {
                     if action == .removeGuests {
                         Text(
@@ -189,41 +325,22 @@ public struct InvitationComposer: View {
                     } else if action == .cancel {
                         Text("Include everyone still invited. This cancels the entire meeting.")
                     } else {
-                        Text(
-                            "Separate guests with commas. Everyone sees the guest list. Your calendar notes and attachments stay private."
-                        )
+                        Text("Separate guests with commas. Guests see all addresses. Notes and files stay private.")
                     }
+                    #if os(macOS)
+                        mailHint
+                    #endif
                 }
-                Section {
-                    Picker("Send as", selection: $action) {
-                        Text(sequence == 0 ? "Invitation" : "Update").tag(Action.request)
-                        if receipt?.cancelled != true, receipt?.guests.count != 1 {
-                            Text("Remove guests").tag(Action.removeGuests)
-                        }
-                        Text("Cancel meeting").tag(Action.cancel)
+                #if os(iOS)
+                    Section {
+                        deliveryDisclosure(event)
+                    } footer: {
+                        mailHint
                     }
-                    .accessibilityIdentifier("invite-action")
-                    .onChange(of: action) { old, choice in
-                        if choice != .request {
-                            sequence = max(1, sequence)
-                        }
-                        if subject == old.suggestedSubject(event.title) {
-                            subject = choice.suggestedSubject(event.title)
-                        }
-                        edited = true
-                    }
-                    Stepper("Revision \(sequence)", value: $sequence,
-                            in: max(action == .request ? 0 : 1, (receipt?.sequence ?? -1) + 1) ... Int(Int32.max))
-                    if let receipt, !receipt.accepted {
-                        Label("A previous submission was not confirmed. Check for delivery before resending.",
-                              systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    }
-                } footer: {
-                    Text(
-                        "Use a higher revision for an update or cancellation. Delivery history is saved on the sending device. Exporting a file leaves it unchanged."
-                    )
+                #endif
+                if advanced {
+                    serverSection
                 }
-                serverSection
             } else {
                 ContentUnavailableView("Event unavailable", systemImage: "calendar.badge.exclamationmark",
                                        description: Text(
@@ -251,12 +368,61 @@ public struct InvitationComposer: View {
         }
     }
 
-    private func addressField(_ label: String, text: Binding<String>) -> some View {
-        TextField(label, text: text)
-            .autocorrectionDisabled()
+    private var mailHint: some View {
+        Text(calendarCopy
+            ? "Compose opens a draft in Apple Mail with the event attached."
+            : "In Apple Mail, check that the sending account matches From.")
+    }
+
+    private func deliveryDisclosure(_ event: InvitationOccurrence) -> some View {
+        DisclosureGroup("Updates and outgoing mail", isExpanded: $advanced) {
+            deliveryOptions(event)
+        }
+    }
+
+    @ViewBuilder
+    private func deliveryOptions(_ event: InvitationOccurrence) -> some View {
+        Picker("Send as", selection: $action) {
+            Text(sequence == 0 ? "Invitation" : "Update").tag(Action.request)
+            if receipt?.cancelled != true, receipt?.guests.count != 1 {
+                Text("Remove guests").tag(Action.removeGuests)
+            }
+            Text("Cancel meeting").tag(Action.cancel)
+        }
+        .accessibilityIdentifier("invite-action")
+        .onChange(of: action) { old, choice in
+            if choice != .request {
+                sequence = max(1, sequence)
+            }
+            if subject == old.suggestedSubject(event.title) {
+                subject = choice.suggestedSubject(event.title)
+            }
+            edited = true
+        }
+        Stepper("Revision \(sequence)", value: $sequence,
+                in: max(action == .request ? 0 : 1, (receipt?.sequence ?? -1) + 1) ... Int(Int32.max))
+        if let receipt, !receipt.accepted {
+            Label("A previous submission was not confirmed. Check for delivery before resending.",
+                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
+        Text(
+            "Use a higher revision for updates and cancellations. Mail drafts and exports leave the delivery history unchanged."
+        )
+        .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func addressField(_ label: String, text: Binding<String>, prompt: String, id: String) -> some View {
+        let field = TextField(label, text: text, prompt: Text(prompt))
+            .autocorrectionDisabled().accessibilityIdentifier(id)
         #if os(iOS)
-            .keyboardType(.emailAddress)
-            .textInputAutocapitalization(.never)
+            HStack {
+                Text(label).foregroundStyle(.secondary)
+                field.keyboardType(label == "To" ? .default : .emailAddress)
+                    .textInputAutocapitalization(.never)
+            }
+        #else
+            field
         #endif
     }
 
@@ -321,6 +487,7 @@ public struct InvitationComposer: View {
                 error = "This invitation has reached the maximum calendar revision."
                 return
             }
+            advanced = receipt != nil
             account.address = receipt?.sender ?? ""
             guests = receipt?.guests.joined(separator: ", ") ?? ""
             subject = occurrence.title
@@ -334,10 +501,12 @@ public struct InvitationComposer: View {
 }
 
 private struct InvitationFile: FileDocument {
-    static let readableContentTypes = [UTType.data]
+    static let calendarType = UTType(filenameExtension: "ics") ?? .data
+    static let emailType = UTType(filenameExtension: "eml") ?? .data
+    static let readableContentTypes = [calendarType, emailType]
     let data: Data
-    init(_ text: String) {
-        data = Data(text.utf8)
+    init(_ bytes: Data) {
+        data = bytes
     }
 
     init(configuration: ReadConfiguration) throws {
@@ -350,7 +519,8 @@ private struct InvitationFile: FileDocument {
 }
 
 private struct InvitationReview: View {
-    let mail: InvitationMessage
+    let draft: InvitationMailDraft
+    let mail: InvitationMessage?
     let server: String
     let canSend: Bool
     let submit: @MainActor () async throws -> Void
@@ -371,7 +541,7 @@ private struct InvitationReview: View {
                 Spacer()
                 Text("Review invitation").font(.headline)
                 Spacer()
-                if canSend {
+                if canSend, mail != nil {
                     Button("Send") { confirming = true }
                         .disabled(sending || uncertain).accessibilityIdentifier("invite-send")
                 }
@@ -380,16 +550,24 @@ private struct InvitationReview: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(mail.subject).font(.title3.weight(.semibold))
-                    Text("From \(mail.sender)")
-                    Text("To \(mail.recipients.joined(separator: ", "))")
+                    Text(draft.subject).font(.title3.weight(.semibold))
+                    if let mail {
+                        Text("From \(mail.sender)")
+                    }
+                    Text("To \(draft.recipients.joined(separator: ", "))")
                     Divider()
-                    Text(mail.text).accessibilityIdentifier("invite-preview")
-                    let type = mail.removesGuests ? "Guest removal" :
-                        (mail.method == .cancel ? "Meeting cancellation" : "Calendar request")
-                    Label("invite.ics · \(type) · Revision \(String(mail.sequence))",
-                          systemImage: "calendar.badge.clock")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(draft.body).accessibilityIdentifier("invite-preview")
+                    if let mail {
+                        let type = mail.removesGuests ? "Guest removal" :
+                            (mail.method == .cancel ? "Meeting cancellation" : "Calendar request")
+                        Label("invite.ics · \(type) · Revision \(String(mail.sequence))",
+                              systemImage: "calendar.badge.clock")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        Label("invite.ics · Add to calendar", systemImage: "paperclip")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Text("Enter From to request RSVPs or export a complete .eml message.").font(.caption)
+                    }
                 }
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).padding()
@@ -398,8 +576,10 @@ private struct InvitationReview: View {
             HStack(spacing: 20) {
                 Button("Export .ics") { email = false; exporting = true }
                     .accessibilityIdentifier("invite-export-calendar")
-                Button("Export .eml") { email = true; exporting = true }
-                    .accessibilityIdentifier("invite-export-email")
+                if mail != nil {
+                    Button("Export .eml") { email = true; exporting = true }
+                        .accessibilityIdentifier("invite-export-email")
+                }
             }
             .padding().disabled(sending)
         }
@@ -407,14 +587,17 @@ private struct InvitationReview: View {
         .frame(width: 480, height: 440)
         #endif
         .interactiveDismissDisabled(sending)
-        .fileExporter(isPresented: $exporting, document: InvitationFile(email ? mail.email : mail.calendar),
-                      contentType: UTType(filenameExtension: email ? "eml" : "ics") ?? .data,
-                      defaultFilename: email ? "invitation.eml" : "invite.ics") { result in
+        .fileExporter(
+            isPresented: $exporting,
+            document: InvitationFile(email ? Data((mail?.email ?? "").utf8) : draft.attachment),
+            contentType: email ? InvitationFile.emailType : InvitationFile.calendarType,
+            defaultFilename: email ? "invitation.eml" : "invite.ics"
+        ) { result in
             if case let .failure(error) = result {
                 failure = error.localizedDescription
             }
         }
-        .alert("Send to \(mail.recipients.count) guests?", isPresented: $confirming) {
+        .alert("Send to \(draft.recipients.count) guests?", isPresented: $confirming) {
             Button("Send") {
                 sending = true
                 Task {
@@ -427,7 +610,7 @@ private struct InvitationReview: View {
                 }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Submit this message and its calendar request through \(server) as \(mail.sender).") }
+        } message: { Text("Submit this message and its calendar request through \(server) as \(mail?.sender ?? "").") }
         .alert("Mail server accepted the message", isPresented: $accepted) {
             Button("Done") { done() }
         }
