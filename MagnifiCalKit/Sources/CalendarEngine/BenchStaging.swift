@@ -72,6 +72,17 @@ extension BenchStaging {
         return state
     }
 
+    /// A manual Mac preview may receive an arbitrary path from a shell. Never
+    /// remove the supplied directory or replace an existing calendar.
+    public static func seedPreview(in dir: URL) throws {
+        guard try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let year = Calendar(identifier: .gregorian).component(.year, from: Date())
+        let data = try JSONEncoder().encode(synthetic("display", year: year))
+        try data.write(to: dir.appendingPathComponent("data.json"), options: .withoutOverwriting)
+    }
+
     public static func stageSynthetic(_ spec: String, into dir: URL) throws {
         let state = try synthetic(spec, year: Calendar(identifier: .gregorian).component(.year, from: Date()))
         let data = try JSONEncoder().encode(state)

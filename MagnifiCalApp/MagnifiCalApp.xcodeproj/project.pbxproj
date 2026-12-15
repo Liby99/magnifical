@@ -7,22 +7,33 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		1984CBE374B29D50A25D00FB /* WatchCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4653DD7F07A358C4C10C27A0 /* WatchCalendarView.swift */; };
+		331FB25679AA816305BDB044 /* WatchZoomTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99DC2FF25BEBE7D5D68A0E40 /* WatchZoomTests.swift */; };
 		3B95945CF15D2452A4C9163E /* PhonePagers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7765505A736E0635097143E4 /* PhonePagers.swift */; };
 		445FB58B6613D0CE6604DA8C /* PhoneEventSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D66EACD7384594DC76E7671B /* PhoneEventSheet.swift */; };
 		4CF1B947759B2107827459F5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 37055FE5EA491AC959563A76 /* Assets.xcassets */; };
+		5443CF9BE8323A8C3FA09DE9 /* WatchCalendarScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 024165D2C0A09C0A96988B72 /* WatchCalendarScene.swift */; };
+		565C523572909C56F5FD1E9A /* WatchCalendarPublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A4CB6017BD19BB73E40F3BC /* WatchCalendarPublisher.swift */; };
 		5C1B288740E7633B3BFD5F45 /* PhoneCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E3780F4CDCE73F941004528 /* PhoneCalendarView.swift */; };
 		60520BD56021B5D89E356C33 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = C73B137C44FFFCDDEB44D1A3 /* Settings.bundle */; };
 		6072F41FB3F9E3A299DC2D69 /* CalendarFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 630FD81BED7766FBCC621D75 /* CalendarFlowTests.swift */; };
 		63DF6EB40B78FCC870E9CD0F /* CalendarApp_iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB3954F3A2D0C14455D5A9D8 /* CalendarApp_iOS.swift */; };
+		72B9A99464AB987B32F19792 /* WatchCalendarCore in Frameworks */ = {isa = PBXBuildFile; productRef = 932417C5DDD622865C8B2A24 /* WatchCalendarCore */; };
 		761685EE315AC46CDA25472B /* CalendarEngine in Frameworks */ = {isa = PBXBuildFile; productRef = E02EC3E8E7DE7E8F3D6284F0 /* CalendarEngine */; };
+		78685F340B31509BD07B8B8C /* WatchCalendarCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10643C1646717624A9B43DD5 /* WatchCalendarCanvas.swift */; };
 		7F5C671F5D9DE32C00C9219E /* MobileControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58D24873CB84E8C3237EB20C /* MobileControls.swift */; };
 		82D7DE2C96E702427C580B11 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 37055FE5EA491AC959563A76 /* Assets.xcassets */; };
 		89D8B5E8C060D92C2D4CC987 /* CalendarEngine in Frameworks */ = {isa = PBXBuildFile; productRef = A76FBA6A75FEE5AB2A140C35 /* CalendarEngine */; };
+		8B330FBDBADEBDC7E3B21827 /* MagnifiCalWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = EA52A26FEAD8886DC59FB6FC /* MagnifiCalWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9BF1218060CB42BA879D4833 /* WatchCalendarReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EA52A135C0DCED686F0B52C /* WatchCalendarReceiver.swift */; };
 		A92CF9026362867EB9949A40 /* MobileEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0BBAF3272F477DCD1914532 /* MobileEditors.swift */; };
+		A97F723A3B941136636CAA4D /* WatchCalendarCore in Frameworks */ = {isa = PBXBuildFile; productRef = 3687074949E5EAF8B9624E50 /* WatchCalendarCore */; };
+		B8235BDDF7D7D80D403915C3 /* MagnifiCalWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C73A0784B77C1128DAAB7372 /* MagnifiCalWatchApp.swift */; };
 		C0AF7518A96786E873835B65 /* CalendarUI in Frameworks */ = {isa = PBXBuildFile; productRef = 75C664FA25415A84DEEEE98B /* CalendarUI */; };
 		C564D4C404DDA220E768B090 /* CalendarRender in Frameworks */ = {isa = PBXBuildFile; productRef = 5967B479A1E2FEAC3464B2E5 /* CalendarRender */; };
 		CAC038DF90EEFA84180DA5B7 /* CalendarApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D23695CB85227304AA1397E /* CalendarApp.swift */; };
 		CAC4ABF36AEB7EF351499FC5 /* PhoneMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68DD47469E613D4977772E11 /* PhoneMarkdown.swift */; };
+		D36EDC6A77D9FD57C12053C9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 37055FE5EA491AC959563A76 /* Assets.xcassets */; };
 		D9E1CF5F081D51457C818F44 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 5D0057A7F5A522D5C2B2A4CF /* Sparkle */; };
 		E8D37545805E6F4F51BD68E5 /* SyncHarnessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D7BA89EFFCB313E8AB4019E /* SyncHarnessView.swift */; };
 		EF09419B9E7F080DE475460A /* TabletLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 274DF779C9DC6EAA284933FF /* TabletLayoutTests.swift */; };
@@ -37,13 +48,44 @@
 			remoteGlobalIDString = AEECD411C32ADB7644ACEB06;
 			remoteInfo = CalendarPhone;
 		};
+		C002A3FA92702F4DF927CD84 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5F4A804A6202CB9EE5C228DF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 22F05C226384F24CBCADCBD4;
+			remoteInfo = MagnifiCalWatch;
+		};
+		D435F34C33155ED3B740614E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5F4A804A6202CB9EE5C228DF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 22F05C226384F24CBCADCBD4;
+			remoteInfo = MagnifiCalWatch;
+		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		54CD75B9D2B9BB58E5C51974 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				8B330FBDBADEBDC7E3B21827 /* MagnifiCalWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		024165D2C0A09C0A96988B72 /* WatchCalendarScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCalendarScene.swift; sourceTree = "<group>"; };
 		0904345815835E73B7AA45CA /* PhoneDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDashboard.swift; sourceTree = "<group>"; };
 		0D7BA89EFFCB313E8AB4019E /* SyncHarnessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHarnessView.swift; sourceTree = "<group>"; };
+		10643C1646717624A9B43DD5 /* WatchCalendarCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCalendarCanvas.swift; sourceTree = "<group>"; };
 		274DF779C9DC6EAA284933FF /* TabletLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletLayoutTests.swift; sourceTree = "<group>"; };
 		37055FE5EA491AC959563A76 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		4653DD7F07A358C4C10C27A0 /* WatchCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCalendarView.swift; sourceTree = "<group>"; };
 		4E3639CD4B532E23F08B37DC /* CalendarPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CalendarPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		58D24873CB84E8C3237EB20C /* MobileControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileControls.swift; sourceTree = "<group>"; };
 		59ECFAD15ACE6D6DDAB31B6B /* CalendarApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CalendarApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -52,13 +94,19 @@
 		6E3780F4CDCE73F941004528 /* PhoneCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCalendarView.swift; sourceTree = "<group>"; };
 		7765505A736E0635097143E4 /* PhonePagers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhonePagers.swift; sourceTree = "<group>"; };
 		793B8D49A1BE92AD47AB391D /* MobileUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MobileUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		7EA52A135C0DCED686F0B52C /* WatchCalendarReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCalendarReceiver.swift; sourceTree = "<group>"; };
+		8A4CB6017BD19BB73E40F3BC /* WatchCalendarPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCalendarPublisher.swift; sourceTree = "<group>"; };
 		8D23695CB85227304AA1397E /* CalendarApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarApp.swift; sourceTree = "<group>"; };
 		8F2F98D995398EA7D52D8975 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		99DC2FF25BEBE7D5D68A0E40 /* WatchZoomTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchZoomTests.swift; sourceTree = "<group>"; };
 		A0BBAF3272F477DCD1914532 /* MobileEditors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileEditors.swift; sourceTree = "<group>"; };
+		BC2A105814857EA081FEF8E7 /* WatchUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WatchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C73A0784B77C1128DAAB7372 /* MagnifiCalWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MagnifiCalWatchApp.swift; sourceTree = "<group>"; };
 		C73B137C44FFFCDDEB44D1A3 /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = wrapper.cfbundle; path = Settings.bundle; sourceTree = "<group>"; };
 		CB3954F3A2D0C14455D5A9D8 /* CalendarApp_iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarApp_iOS.swift; sourceTree = "<group>"; };
 		D2C5E9DE5E5E1C622FF7EFB7 /* MagnifiCalKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MagnifiCalKit; path = ../MagnifiCalKit; sourceTree = SOURCE_ROOT; };
 		D66EACD7384594DC76E7671B /* PhoneEventSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneEventSheet.swift; sourceTree = "<group>"; };
+		EA52A26FEAD8886DC59FB6FC /* MagnifiCalWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MagnifiCalWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -68,6 +116,15 @@
 			files = (
 				761685EE315AC46CDA25472B /* CalendarEngine in Frameworks */,
 				C564D4C404DDA220E768B090 /* CalendarRender in Frameworks */,
+				A97F723A3B941136636CAA4D /* WatchCalendarCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D26D0797881B71BB3082A467 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				72B9A99464AB987B32F19792 /* WatchCalendarCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -84,12 +141,26 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		21BBEDF78DFDAB6EFAC41270 /* Watch */ = {
+			isa = PBXGroup;
+			children = (
+				C73A0784B77C1128DAAB7372 /* MagnifiCalWatchApp.swift */,
+				10643C1646717624A9B43DD5 /* WatchCalendarCanvas.swift */,
+				7EA52A135C0DCED686F0B52C /* WatchCalendarReceiver.swift */,
+				024165D2C0A09C0A96988B72 /* WatchCalendarScene.swift */,
+				4653DD7F07A358C4C10C27A0 /* WatchCalendarView.swift */,
+			);
+			path = Watch;
+			sourceTree = "<group>";
+		};
 		3908950646AA327ED26E33E3 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				59ECFAD15ACE6D6DDAB31B6B /* CalendarApp.app */,
 				4E3639CD4B532E23F08B37DC /* CalendarPhone.app */,
+				EA52A26FEAD8886DC59FB6FC /* MagnifiCalWatch.app */,
 				793B8D49A1BE92AD47AB391D /* MobileUITests.xctest */,
+				BC2A105814857EA081FEF8E7 /* WatchUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -101,6 +172,14 @@
 				274DF779C9DC6EAA284933FF /* TabletLayoutTests.swift */,
 			);
 			path = MobileUITests;
+			sourceTree = "<group>";
+		};
+		C171771652FA835DE5B46C1C /* WatchUITests */ = {
+			isa = PBXGroup;
+			children = (
+				99DC2FF25BEBE7D5D68A0E40 /* WatchZoomTests.swift */,
+			);
+			path = WatchUITests;
 			sourceTree = "<group>";
 		};
 		C73A8954967E593392CF61B8 /* iOS */ = {
@@ -117,6 +196,7 @@
 				7765505A736E0635097143E4 /* PhonePagers.swift */,
 				C73B137C44FFFCDDEB44D1A3 /* Settings.bundle */,
 				0D7BA89EFFCB313E8AB4019E /* SyncHarnessView.swift */,
+				8A4CB6017BD19BB73E40F3BC /* WatchCalendarPublisher.swift */,
 			);
 			path = iOS;
 			sourceTree = "<group>";
@@ -145,6 +225,8 @@
 				8D4D8317153F5F73ACAF72E7 /* MobileUITests */,
 				D1BF5EAF944047ED47759E40 /* Packages */,
 				D66105D5ABEEE424AD6F4810 /* Sources */,
+				21BBEDF78DFDAB6EFAC41270 /* Watch */,
+				C171771652FA835DE5B46C1C /* WatchUITests */,
 				3908950646AA327ED26E33E3 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -170,6 +252,44 @@
 			productReference = 793B8D49A1BE92AD47AB391D /* MobileUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		22F05C226384F24CBCADCBD4 /* MagnifiCalWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6E34A783FC8958F13E5589E4 /* Build configuration list for PBXNativeTarget "MagnifiCalWatch" */;
+			buildPhases = (
+				071B1A644DFB7B8EE3772B24 /* Sources */,
+				A4BA5F04EF4298D46D2CDB6C /* Resources */,
+				D26D0797881B71BB3082A467 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MagnifiCalWatch;
+			packageProductDependencies = (
+				932417C5DDD622865C8B2A24 /* WatchCalendarCore */,
+			);
+			productName = MagnifiCalWatch;
+			productReference = EA52A26FEAD8886DC59FB6FC /* MagnifiCalWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		3E0BB37B3424AA9B1419EA1E /* WatchUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 08DCA97CDC02E663E7D16BAF /* Build configuration list for PBXNativeTarget "WatchUITests" */;
+			buildPhases = (
+				73DE87D30A0B6F12FE3A0338 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3A43DA8E0EE65E73E4E9B801 /* PBXTargetDependency */,
+			);
+			name = WatchUITests;
+			packageProductDependencies = (
+			);
+			productName = WatchUITests;
+			productReference = BC2A105814857EA081FEF8E7 /* WatchUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		4626E80F5C1A880F383A1001 /* CalendarApp */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = D76548BE439EA608F4882D36 /* Build configuration list for PBXNativeTarget "CalendarApp" */;
@@ -177,6 +297,7 @@
 				85B4F75192D8C87068B52181 /* Sources */,
 				CBF484862A33475B0C3EDB97 /* Resources */,
 				ED3FFAE6BF62E2B08F5A8D35 /* Frameworks */,
+				FCBAC8A80D760599F25FD617 /* Identify local Debug build */,
 			);
 			buildRules = (
 			);
@@ -199,15 +320,19 @@
 				430BFD1D1C19025AEC0A2C1D /* Sources */,
 				D968358A738AEFEF6997E4F6 /* Resources */,
 				66E3A83FAB075D82734E1D63 /* Frameworks */,
+				54CD75B9D2B9BB58E5C51974 /* Embed Watch Content */,
+				4742AEF71A8235E8A49E9105 /* Identify local Debug build */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				98A9DE103B55389D2A92EBDB /* PBXTargetDependency */,
 			);
 			name = CalendarPhone;
 			packageProductDependencies = (
 				E02EC3E8E7DE7E8F3D6284F0 /* CalendarEngine */,
 				5967B479A1E2FEAC3464B2E5 /* CalendarRender */,
+				3687074949E5EAF8B9624E50 /* WatchCalendarCore */,
 			);
 			productName = CalendarPhone;
 			productReference = 4E3639CD4B532E23F08B37DC /* CalendarPhone.app */;
@@ -224,6 +349,13 @@
 				TargetAttributes = {
 					14D6E941909253660EF26863 = {
 						TestTargetID = AEECD411C32ADB7644ACEB06;
+					};
+					22F05C226384F24CBCADCBD4 = {
+						DevelopmentTeam = X84ZG75WAM;
+						ProvisioningStyle = Automatic;
+					};
+					3E0BB37B3424AA9B1419EA1E = {
+						TestTargetID = 22F05C226384F24CBCADCBD4;
 					};
 					4626E80F5C1A880F383A1001 = {
 						DevelopmentTeam = X84ZG75WAM;
@@ -255,12 +387,22 @@
 			targets = (
 				4626E80F5C1A880F383A1001 /* CalendarApp */,
 				AEECD411C32ADB7644ACEB06 /* CalendarPhone */,
+				22F05C226384F24CBCADCBD4 /* MagnifiCalWatch */,
 				14D6E941909253660EF26863 /* MobileUITests */,
+				3E0BB37B3424AA9B1419EA1E /* WatchUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		A4BA5F04EF4298D46D2CDB6C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D36EDC6A77D9FD57C12053C9 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		CBF484862A33475B0C3EDB97 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -280,7 +422,60 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		4742AEF71A8235E8A49E9105 /* Identify local Debug build */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Identify local Debug build";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/scripts/debug-revision.sh\"";
+		};
+		FCBAC8A80D760599F25FD617 /* Identify local Debug build */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Identify local Debug build";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/scripts/debug-revision.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
+		071B1A644DFB7B8EE3772B24 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B8235BDDF7D7D80D403915C3 /* MagnifiCalWatchApp.swift in Sources */,
+				78685F340B31509BD07B8B8C /* WatchCalendarCanvas.swift in Sources */,
+				9BF1218060CB42BA879D4833 /* WatchCalendarReceiver.swift in Sources */,
+				5443CF9BE8323A8C3FA09DE9 /* WatchCalendarScene.swift in Sources */,
+				1984CBE374B29D50A25D00FB /* WatchCalendarView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		430BFD1D1C19025AEC0A2C1D /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -294,6 +489,7 @@
 				CAC4ABF36AEB7EF351499FC5 /* PhoneMarkdown.swift in Sources */,
 				3B95945CF15D2452A4C9163E /* PhonePagers.swift in Sources */,
 				E8D37545805E6F4F51BD68E5 /* SyncHarnessView.swift in Sources */,
+				565C523572909C56F5FD1E9A /* WatchCalendarPublisher.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -303,6 +499,14 @@
 			files = (
 				6072F41FB3F9E3A299DC2D69 /* CalendarFlowTests.swift in Sources */,
 				EF09419B9E7F080DE475460A /* TabletLayoutTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		73DE87D30A0B6F12FE3A0338 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				331FB25679AA816305BDB044 /* WatchZoomTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -317,10 +521,20 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		3A43DA8E0EE65E73E4E9B801 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 22F05C226384F24CBCADCBD4 /* MagnifiCalWatch */;
+			targetProxy = D435F34C33155ED3B740614E /* PBXContainerItemProxy */;
+		};
 		5D9C678876EB4CB7DA26A845 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = AEECD411C32ADB7644ACEB06 /* CalendarPhone */;
 			targetProxy = 73FC2FD3B1B2A8C4106D43D9 /* PBXContainerItemProxy */;
+		};
+		98A9DE103B55389D2A92EBDB /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 22F05C226384F24CBCADCBD4 /* MagnifiCalWatch */;
+			targetProxy = C002A3FA92702F4DF927CD84 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -409,6 +623,66 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		36A4BDBF6936ECC4AB20D310 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.magnifical.calendar.WatchUITests;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = watchsimulator;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_TARGET_NAME = MagnifiCalWatch;
+			};
+			name = Debug;
+		};
+		3944555117FABC01C7295AD4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 12;
+				DEVELOPMENT_TEAM = X84ZG75WAM;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = MagnifiCal;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = dev.magnifical.calendar;
+				MARKETING_VERSION = 0.6.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.magnifical.calendar.watchkitapp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		4BC484D0F2C11BF5676AAC56 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 12;
+				DEVELOPMENT_TEAM = X84ZG75WAM;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = MagnifiCal;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = dev.magnifical.calendar;
+				MARKETING_VERSION = 0.6.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.magnifical.calendar.watchkitapp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Debug;
 		};
@@ -441,6 +715,25 @@
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
+		};
+		C0CB4E44DC36C88169F1C760 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.magnifical.calendar.WatchUITests;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = watchsimulator;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_TARGET_NAME = MagnifiCalWatch;
+			};
+			name = Release;
 		};
 		C58A190718EE2F61E07EE2B6 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -495,6 +788,7 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Release;
 		};
@@ -591,6 +885,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		08DCA97CDC02E663E7D16BAF /* Build configuration list for PBXNativeTarget "WatchUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				36A4BDBF6936ECC4AB20D310 /* Debug */,
+				C0CB4E44DC36C88169F1C760 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		330821E224EFF76261E5F28F /* Build configuration list for PBXNativeTarget "MobileUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -605,6 +908,15 @@
 			buildConfigurations = (
 				EBBCF4817A45D8ABE42AA4BA /* Debug */,
 				18F5210C736D97603C91A21C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		6E34A783FC8958F13E5589E4 /* Build configuration list for PBXNativeTarget "MagnifiCalWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4BC484D0F2C11BF5676AAC56 /* Debug */,
+				3944555117FABC01C7295AD4 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -648,6 +960,10 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		3687074949E5EAF8B9624E50 /* WatchCalendarCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WatchCalendarCore;
+		};
 		5967B479A1E2FEAC3464B2E5 /* CalendarRender */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = CalendarRender;
@@ -660,6 +976,10 @@
 		75C664FA25415A84DEEEE98B /* CalendarUI */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = CalendarUI;
+		};
+		932417C5DDD622865C8B2A24 /* WatchCalendarCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WatchCalendarCore;
 		};
 		A76FBA6A75FEE5AB2A140C35 /* CalendarEngine */ = {
 			isa = XCSwiftPackageProductDependency;

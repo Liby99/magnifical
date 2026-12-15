@@ -143,6 +143,13 @@ struct MobileCalendars: View {
                     }
                 }
                 Section("iCloud") {
+                    #if DEBUG
+                        Text(DebugBuild.label)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("build.identity")
+                    #endif
                     LabeledContent("Account", value: statusLabel)
                     NavigationLink {
                         CalendarComparisonView(engine: engine)

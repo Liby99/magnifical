@@ -54,6 +54,13 @@ private struct AccountTab: View {
         let calName = CalendarEngine.calendarDisplayName(activeCalId)
         Form {
             Section("iCloud") {
+                #if DEBUG
+                    Text(DebugBuild.label)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("build.identity")
+                #endif
                 iCloudRow
                 if let engine = CalendarEngine.mainInstance {
                     Text(engine.syncMonitor.connectivityLabel).font(.caption).foregroundStyle(.secondary)

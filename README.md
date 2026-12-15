@@ -44,6 +44,12 @@
 
 The main branch can include changes ahead of the published downloads. The mobile app supports creating and editing events, deadlines, and dashboard notes. Open the More menu to search, jump to a day, undo a change, or switch calendars. The iPad layout adjusts as the window resizes.
 
+To try the Mac app with sample events, quit other running copies and launch `scripts/preview-mac.sh` from the repository root. Each run uses a fresh calendar with imports and cloud sync disabled. The Debug build label in Account identifies the source revision.
+
+This source also includes a **watchOS 26+ companion**. The dark calendar opens on the current day. Turn the Digital Crown to zoom out through Week, Month and Year. Swipe to move through time. The paired iPhone supplies a read-only copy of the selected calendar. Missing coverage and stale copies have distinct warnings.
+
+Choose the `MagnifiCalWatch` scheme and a watchOS simulator in Xcode to run the Crown checks. For a local demo, add `-WatchCalendarFixture` to the Debug launch arguments. For a paired run, remove the flag and install the matching iPhone and Watch builds. A developer signing team needs its own paired app identifiers and iCloud configuration.
+
 The Google and Microsoft integrations require [installed-app client registrations and calendar permissions](MagnifiCalKit/docs/provider-calendars.md). Use Calendar accounts to select calendars and authorize changes. The provider login stays on that device. Private iCloud display copies require a signed build with the correct CloudKit container and schema. A connected device must refresh the calendar before other devices can see new changes.
 
 To [invite guests](MagnifiCalKit/docs/invitations.md), review a calendar request and export an .ics or .eml file, or submit it through your own outgoing mail account.

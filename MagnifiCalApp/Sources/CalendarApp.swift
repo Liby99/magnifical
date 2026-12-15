@@ -48,6 +48,21 @@ struct CalendarApp: App {
         // FIRST, before anything reads preferences (the engine's registry, PrefsSync below):
         // one-time defaults migration from the legacy dev.libirabu.calendar bundle id.
         LegacyIdentity.migrateDefaultsIfNeeded()
+        #if DEBUG
+            if CalendarEngine.demoScene == "idle" {
+                let env = ProcessInfo.processInfo.environment
+                if let directory = env["CC_DEMO_DATADIR"], !directory.isEmpty,
+                   env["CC_BENCH_PAYLOAD"] == "display" {
+                    do {
+                        try BenchStaging.seedPreview(in: URL(fileURLWithPath: directory))
+                    } catch {
+                        // Never open a different store after a failed isolated launch.
+                        fputs("MagnifiCal preview requires a new, empty calendar folder.\n", stderr)
+                        exit(1)
+                    }
+                }
+            }
+        #endif
         _engine = State(initialValue: CalendarEngine())
         // The conversation store is shared by (and retained through) both sessions below.
         let store = ConversationStore()
@@ -57,7 +72,7 @@ struct CalendarApp: App {
         // so it's safe this early). This build carries the ubiquity-kvstore entitlement, so
         // synced prefs actually follow the user across their devices (see AppSettings.swift).
         // The appearance itself is applied in .onAppear below, once NSApp is up.
-        PrefsSync.shared.start()
+        if !CalendarEngine.isDemoMode { PrefsSync.shared.start() }
     }
 
     var body: some Scene {

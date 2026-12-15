@@ -28,4 +28,23 @@ final class SyntheticBenchTests: XCTestCase {
         XCTAssertTrue(empty.events.isEmpty)
         XCTAssertNil(empty.dailyNotes)
     }
+
+    func testOfflinePreviewNeverOverwritesAnotherStore() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertThrowsError(try BenchStaging.seedPreview(in: dir))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let marker = dir.appendingPathComponent("calendars")
+        try Data([42]).write(to: marker)
+        XCTAssertThrowsError(try BenchStaging.seedPreview(in: dir))
+        XCTAssertEqual(try Data(contentsOf: marker), Data([42]))
+        try FileManager.default.removeItem(at: marker)
+        try BenchStaging.seedPreview(in: dir)
+        let url = dir.appendingPathComponent("data.json")
+        let data = try Data(contentsOf: url)
+        let state = try JSONDecoder().decode(PersistedState.self, from: data)
+        XCTAssertGreaterThanOrEqual(state.events.count, 730)
+        XCTAssertThrowsError(try BenchStaging.seedPreview(in: dir))
+        XCTAssertEqual(try Data(contentsOf: url), data)
+    }
 }

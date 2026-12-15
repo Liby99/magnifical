@@ -14,6 +14,7 @@ struct CalendarPhoneApp: App {
     /// store — property defaults run before the init body ever gets a chance.
     @State private var engine: CalendarEngine
     @State private var bench: PhoneBenchRunner
+    @State private var watch: WatchCalendarPublisher?
 
     init() {
         // Phone-fit layout, write-once before the first render (see Layout.labelW/padLeft):
@@ -51,6 +52,7 @@ struct CalendarPhoneApp: App {
         e.maxZ = 3 // pinch zoom reaches every level — all four touch drivers are mounted
         e.hasDailyDashboard = false // no dashboard webview → day view is a full-width day column
         _engine = State(initialValue: e)
+        _watch = State(initialValue: WatchCalendarPublisher(engine: e))
 
         // The bench runner is inert outside CC_DEMO/CC_FPS_HUD runs (benchTick is a cheap
         // no-op). Frame budget from the real display, so the HUD tints and frames_over_budget
@@ -141,11 +143,17 @@ struct CalendarPhoneApp: App {
     var body: some SwiftUI.Scene { // CalendarGeometry also has a `Scene` (the render item list)
         WindowGroup {
             PhoneCalendarRoot(engine: engine, bench: bench)
+                .onAppear { watch?.activate() }
+                .onChange(of: watch == nil ? nil : engine.watchCalendarChange) { _, _ in watch?.schedule() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    watch?.schedule()
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 engine.flushPendingEdits()
             } else if !CalendarEngine.isDemoMode {
+                watch?.activate()
                 engine.syncNow()
                 PhoneSettingsBridge.apply(engine) // consume + publish Settings ▸ MagnifiCal
                 // Only developer sessions should decode every inactive store and write a diagnostic file.

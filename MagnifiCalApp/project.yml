@@ -5,6 +5,7 @@ options:
   deploymentTarget:
     macOS: "15.0" # floor: Liquid Glass falls back to material frost (CalendarKit GlassCompat.swift)
     iOS: "26.0"
+    watchOS: "26.0"
 
 # The app depends on the local MagnifiCalKit Swift package (the calendar itself lives
 # there); this target is just the shell that hosts CalendarView in a real .app
@@ -22,6 +23,10 @@ targets:
   CalendarApp:
     type: application
     platform: macOS
+    postBuildScripts: &debugRevision
+      - name: Identify local Debug build
+        script: /bin/sh "$SRCROOT/scripts/debug-revision.sh"
+        basedOnDependencyAnalysis: false
     sources:
       - path: Sources
       - path: Assets.xcassets
@@ -73,6 +78,7 @@ targets:
   CalendarPhone:
     type: application
     platform: iOS
+    postBuildScripts: *debugRevision
     sources:
       - path: iOS
       - path: Assets.xcassets   # shared iconset (iOS uses the single-size 1024 entry)
@@ -100,6 +106,10 @@ targets:
         product: CalendarEngine
       - package: MagnifiCalKit
         product: CalendarRender
+      - package: MagnifiCalKit
+        product: WatchCalendarCore
+      - target: MagnifiCalWatch
+        embed: true
     settings:
       base:
         PRODUCT_NAME: MagnifiCal
@@ -118,6 +128,48 @@ targets:
         # (same Debug/Release split as the macOS target above).
         Release:
           CODE_SIGN_ENTITLEMENTS: CalendarApp-iOS-Release.entitlements
+
+  # Single-target watchOS companion. Keep the Watch binary free of the
+  # calendar store, provider clients, mail and the macOS rendering stack.
+  MagnifiCalWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Watch
+      - path: Assets.xcassets
+    dependencies:
+      - package: MagnifiCalKit
+        product: WatchCalendarCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.magnifical.calendar.watchkitapp
+        MARKETING_VERSION: "0.6.0"
+        CURRENT_PROJECT_VERSION: "12"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: MagnifiCal
+        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: dev.magnifical.calendar
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        WATCHOS_DEPLOYMENT_TARGET: "26.0"
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: X84ZG75WAM
+
+  WatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources:
+      - path: WatchUITests
+    dependencies:
+      - target: MagnifiCalWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.magnifical.calendar.WatchUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: MagnifiCalWatch
+        TARGETED_DEVICE_FAMILY: "4"
+        SUPPORTED_PLATFORMS: watchsimulator
 
   MobileUITests:
     type: bundle.ui-testing
@@ -140,6 +192,22 @@ targets:
 # optimized (Release) runs — use it, with "Debug executable" unchecked, for on-device perf testing —
 # and for packaging (scripts/package.sh archives this scheme).
 schemes:
+  MagnifiCalWatch:
+    build:
+      targets:
+        MagnifiCalWatch: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - WatchUITests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
   MagnifiCalDebug:
     build:
       targets:

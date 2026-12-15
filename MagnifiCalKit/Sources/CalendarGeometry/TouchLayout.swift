@@ -6,10 +6,12 @@ import CoreGraphics
 public struct TouchLayout: Sendable, Hashable {
     public let safeTop: CGFloat
     public let safeBottom: CGFloat
+    public let toolbarAtBottom: Bool
 
-    public init(safeTop: CGFloat, safeBottom: CGFloat) {
+    public init(safeTop: CGFloat, safeBottom: CGFloat, toolbarAtBottom: Bool = true) {
         self.safeTop = max(0, safeTop)
         self.safeBottom = max(0, safeBottom)
+        self.toolbarAtBottom = toolbarAtBottom
     }
 
     /// A 380 pt dashboard must leave at least 440 pt for the calendar and controls.
@@ -49,7 +51,7 @@ extension Viewport {
     // room lets December's last lane and today's marker scroll entirely into view.
     private var toolbarHeight: CGFloat {
         guard let touch else { return Layout.bottomBarH }
-        return touch.safeBottom + 48
+        return touch.safeBottom + (touch.toolbarAtBottom ? 48 : 0)
     }
 
     public var bottomPad: CGFloat { touch == nil ? Layout.bottomPad : toolbarHeight + 22 }
