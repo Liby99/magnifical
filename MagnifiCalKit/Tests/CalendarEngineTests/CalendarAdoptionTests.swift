@@ -42,6 +42,63 @@ final class CalendarAdoptionTests: XCTestCase {
         XCTAssertTrue(e.allCalendars.contains { $0.id == CalendarRegistry.mainId })
     }
 
+    func testCloudMainIsNotAnEmptyPlaceholder() {
+        for readOnly in [true, false] {
+            redirectStoreToTemp()
+            let engine = CalendarEngine(cloudReadOnly: readOnly)
+            let main = meta(CalendarRegistry.mainId, "Primary", order: 0)
+            let other = meta("cal-trip", "Travel", order: 1)
+            XCTAssertTrue(engine.applyRemoteCalendars(upserts: [other, main], deletes: []))
+            XCTAssertEqual(engine.activeCalendar, main)
+            XCTAssertEqual(engine.allCalendars, [main, other])
+        }
+    }
+
+    func testRealMainIsRetainedIfAnotherCalendarComesFirst() {
+        let engine = CalendarEngine(cloudReadOnly: true)
+        let main = meta(CalendarRegistry.mainId, "General", order: 2)
+        let other = meta("cal-family", "Family", order: 0)
+        XCTAssertTrue(engine.applyRemoteCalendars(upserts: [main, other], deletes: []))
+        XCTAssertEqual(engine.activeCalendar, other)
+        XCTAssertEqual(engine.allCalendars, [other, main])
+    }
+
+    func testTiedCalendarOrderDoesNotDependOnNetworkOrder() {
+        for reverse in [false, true] {
+            redirectStoreToTemp()
+            let e = CalendarEngine()
+            let a = meta("cal-a", "Alpha", order: 0)
+            let b = meta("cal-b", "Beta", order: 0)
+            XCTAssertTrue(e.applyRemoteCalendars(upserts: reverse ? [b, a] : [a, b], deletes: []))
+            XCTAssertEqual(e.activeCalendar, a)
+        }
+    }
+
+    func testRenamedLocalDefaultIsAnEstablishedCalendar() {
+        let engine = CalendarEngine()
+        engine.renameCurrentCalendar("Personal")
+        let other = meta("cal-family", "Family", order: 0)
+        XCTAssertTrue(engine.applyRemoteCalendars(upserts: [other], deletes: []))
+        XCTAssertEqual(engine.activeCalendar?.name, "Personal")
+    }
+
+    func testPartialRegistryWaitsForSuccessfulFetchEvenAcrossManualRetry() {
+        let engine = CalendarEngine(cloudReadOnly: true)
+        var inbox = RegistryInbox()
+        let other = meta("cal-other", "Other", order: 1)
+        let main = meta(CalendarRegistry.mainId, "Home", order: 0)
+        inbox.receivePage(upserts: [other], deletes: [])
+        inbox.finishZone(success: false, engine: engine)
+        inbox.apply(to: engine)
+        XCTAssertFalse(inbox.isEmpty)
+        XCTAssertEqual(engine.allCalendars.map(\.name), ["Main"])
+        inbox.receivePage(upserts: [main], deletes: [])
+        inbox.finishZone(success: true, engine: engine)
+        XCTAssertTrue(inbox.isEmpty)
+        XCTAssertEqual(engine.activeCalendar, main)
+        XCTAssertEqual(engine.allCalendars, [main, other])
+    }
+
     func testDeviceWithLocalDataNeverAdopts() {
         let e = CalendarEngine(cloudReadOnly: true)
         _ = e.createTimedEvent(year: e.year, month: 5, day: 10,

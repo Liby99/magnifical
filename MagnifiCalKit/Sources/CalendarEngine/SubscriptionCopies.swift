@@ -42,7 +42,7 @@ public extension CalendarEngine {
 
     private var subscriptionKey: String {
         #if DEBUG
-            "cc.subscription-copies.dev." + activeCalendarId
+            PrefKeys.storePrefix + "cc.subscription-copies.dev." + activeCalendarId
         #else
             "cc.subscription-copies." + activeCalendarId
         #endif

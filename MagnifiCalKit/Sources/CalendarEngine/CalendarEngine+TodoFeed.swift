@@ -17,7 +17,29 @@ extension CalendarEngine {
     /// The store as tokenizer inputs. Timed events + deadlines are anchor→view-tz converted (like
     /// the timeline) so the feed's dates match what's drawn; bands are all-day, no conversion.
     func todoSources() -> [TodoSource] {
-        var out: [TodoSource] = []
+        feedInputs(today: "", previous: nil).sources
+    }
+
+    private func feedInputs(today: String, previous: TodoFeedCache?) -> TodoFeedInput {
+        let zone = DeadlineTZ.concrete(mainTz)
+        var result = TodoFeedInput(calendar: registry.activeId, zone: zone, today: today, gen: caches.editGen,
+                                   noteGen: caches.noteGen, notes: items.dailyNotes)
+        let count = items.events.count + items.bands.count + items.deadlines.count
+        result.sources.reserveCapacity(count)
+        result.dates.reserveCapacity(count)
+        let prior = previous?.input.zone == zone && previous?.input.calendar == registry.activeId ? previous?
+            .input : nil
+        /// Avoid reformatting every wall date on each edit. A time, zone, or
+        /// duration change invalidates this slot even if the item ID is unchanged.
+        func dates(_ key: TodoFeedInput.Dates, _ make: () -> (String, String)) -> (String, String) {
+            let i = result.dates.count
+            result.dates.append(key)
+            if let prior, prior.dates.indices.contains(i), key == prior.dates[i] {
+                let source = prior.sources[i]
+                return (source.start, source.end)
+            }
+            return make()
+        }
         func wall(_ y: Int, _ m0: Int, _ d: Int, _ hour: CGFloat? = nil) -> String {
             var s = String(format: "%04d-%02d-%02d", y, m0 + 1, d)
             if let hour {
@@ -26,33 +48,41 @@ extension CalendarEngine {
             }
             return s
         }
-        for e0 in items.events {
-            let rf = items.richById[e0.id]
-            let e = displayEvent(e0)
-            out.append(TodoSource(id: e0.id, kind: "timed", title: e.title, color: e.color,
-                                  tags: rf?.tags ?? [],
-                                  start: wall(e.year, e.month, e.day, e.startHour),
-                                  end: wall(e.year, e.month, e.day, min(e.endHour, 24)),
-                                  notes: rf?.notes, occurrenceNotes: rf?.occurrenceNotes))
+        for event in items.events {
+            let rf = items.richById[event.id]
+            let key = TodoFeedInput.Dates.timed(event.year, event.month, event.day, event.startHour, event.endHour,
+                                                event.anchorTz.map(DeadlineTZ.concrete))
+            let (start, end) = dates(key) {
+                let e = displayEvent(event)
+                return (wall(e.year, e.month, e.day, e.startHour), wall(e.year, e.month, e.day, min(e.endHour, 24)))
+            }
+            result.sources.append(TodoSource(id: event.id, kind: "timed", title: event.title, color: event.color,
+                                             tags: rf?.tags ?? [], start: start, end: end,
+                                             notes: rf?.notes, occurrenceNotes: rf?.occurrenceNotes))
         }
         for b in items.bands {
             let rf = items.richById[b.id]
-            let end = bandEndYMD(b) // spill-aware: raw endDay may exceed the month ("2026-01-33")
-            out.append(TodoSource(id: b.id, kind: "band", title: b.title, color: b.color,
-                                  tags: rf?.tags ?? [],
-                                  start: wall(b.year, b.month, b.startDay),
-                                  end: wall(end.year, end.month, end.day),
-                                  notes: rf?.notes, occurrenceNotes: rf?.occurrenceNotes))
+            let (start, end) = dates(.band(b.year, b.month, b.startDay, b.endDay)) {
+                let last = bandEndYMD(b)
+                return (wall(b.year, b.month, b.startDay), wall(last.year, last.month, last.day))
+            }
+            result.sources.append(TodoSource(id: b.id, kind: "band", title: b.title, color: b.color,
+                                             tags: rf?.tags ?? [], start: start, end: end,
+                                             notes: rf?.notes, occurrenceNotes: rf?.occurrenceNotes))
         }
-        for d0 in items.deadlines {
-            let rf = items.richById[d0.id]
-            let d = displayDeadline(d0)
-            let w = wall(d.year, d.month, d.day, d.hour)
-            out.append(TodoSource(id: d0.id, kind: "deadline", title: d.title, color: d.color,
-                                  tags: rf?.tags ?? [], start: w, end: w,
-                                  notes: rf?.notes, occurrenceNotes: rf?.occurrenceNotes))
+        for original in items.deadlines {
+            let rf = items.richById[original.id]
+            let d = displayDeadline(original)
+            result.deadlines.append(d)
+            let (start, end) = dates(.deadline(d.year, d.month, d.day, d.hour, d.anchorTz)) {
+                let w = wall(d.year, d.month, d.day, d.hour)
+                return (w, w)
+            }
+            result.sources.append(TodoSource(id: d.id, kind: "deadline", title: d.title, color: d.color,
+                                             tags: rf?.tags ?? [], start: start, end: end,
+                                             notes: rf?.notes, occurrenceNotes: rf?.occurrenceNotes))
         }
-        return out
+        return result
     }
 
     /// The full parsed feed — event todos + every daily/weekly/monthly note's todos — cached per
@@ -75,8 +105,8 @@ extension CalendarEngine {
     }
 
     /// Immediate rebuild for a SELF-EDIT (a checkbox toggle the panel itself just made): the
-    /// row's visuals must reflect the write on the very next frame — one inline parse per user
-    /// click is fine; it's the burst/frame path that must never pay it.
+    /// row's visuals must reflect the write on the very next frame. Reuse unchanged
+    /// sources and merge the newly parsed rows before publishing both feeds.
     public func todoFeedRefreshNow(today: String) {
         todoFeedWork?.cancel(); todoFeedWork = nil
         _ = buildTodoFeed(today: today)
@@ -108,44 +138,37 @@ extension CalendarEngine {
     /// submission order, so a newer snapshot can never be overwritten by an older one landing late.
     private static let feedBuildQ = DispatchQueue(label: "cc.dash.feedBuild", qos: .userInitiated)
 
-    /// Snapshot the inputs on the caller's (main) thread, tokenize + index on a background queue,
-    /// publish both caches back on main. Everything crossing the boundary is a value snapshot
-    /// (TodoSource/ParsedTodo/Project are Sendable value types; the builders are pure statics).
-    /// The gens are captured WITH the snapshot: if edits land while the build runs, the published
-    /// caches carry the old gens, so the next read schedules another refresh — never stale-forever.
+    /// A delayed build must not overwrite a newer synchronous edit, a different
+    /// calendar, or a day rollover. Identity guards even an unchanged generation.
     func rebuildFeedsInBackground(today: String) {
-        let gens = (gen: caches.editGen, noteGen: caches.noteGen)
-        let calendar = registry.activeId // a build snapshotted on one calendar must never publish onto another
-        let sources = todoSources()
-        let notes = items.dailyNotes
-        let dls = items.deadlines.map { displayDeadline($0) }
+        let prior = todoFeedCache
+        let input = feedInputs(today: today, previous: prior)
         Self.feedBuildQ.async { [weak self] in
-            let todos = Self.buildFeedPure(sources: sources, dailyNotes: notes, today: today)
-            let projects = ProjIndex.build(todos: todos, sources: sources, deadlines: dls,
-                                           today: today)
+            let next = TodoFeedCache(input: input, previous: prior)
             DispatchQueue.main.async {
-                guard let self, self.registry.activeId == calendar else { return }
-                self.todoFeedCache = (gens.gen, gens.noteGen, today, todos)
-                self.projFeedCache = (gens.gen, gens.noteGen, today, projects)
+                guard let self, self.registry.activeId == input.calendar, self.todoFeedCache === prior else { return }
+                guard self.caches.editGen == input.gen, self.caches.noteGen == input.noteGen else {
+                    self.scheduleTodoFeedRefresh(today: today)
+                    return
+                }
+                self.publishFeed(next)
                 self.wake()
             }
         }
     }
 
+    private func publishFeed(_ next: TodoFeedCache) {
+        todoFeedCache = next
+        // Rows and project membership must always describe the same edit.
+        projFeedCache = (next.gen, next.noteGen, next.today, next.projects)
+    }
+
     @discardableResult
     private func buildTodoFeed(today: String) -> [ParsedTodo] {
-        let sources = todoSources()
-        let todos = Self.buildFeedPure(sources: sources, dailyNotes: items.dailyNotes,
-                                       today: today)
-        todoFeedCache = (caches.editGen, caches.noteGen, today, todos)
-        // The PROJ feed refreshes in the SAME inline pass: serving it stale here let the
-        // chart's refreeze adopt the new data stamp with the OLD membership — a row-menu
-        // Hide/Delete then never disappeared until some later unrelated gen bump.
-        let projects = ProjIndex.build(todos: todos, sources: sources,
-                                       deadlines: items.deadlines.map { displayDeadline($0) },
-                                       today: today)
-        projFeedCache = (caches.editGen, caches.noteGen, today, projects)
-        return todos
+        let input = feedInputs(today: today, previous: todoFeedCache)
+        let next = TodoFeedCache(input: input, previous: todoFeedCache)
+        publishFeed(next)
+        return next.todos
     }
 
     /// The pure full-feed build (event todos + every daily/weekly/monthly note's todos) — a
@@ -156,24 +179,23 @@ extension CalendarEngine {
                                           today: String) -> [ParsedTodo] {
         var todos = TodoIndex.indexTodos(sources, today: today)
         for (key, text) in dailyNotes.sorted(by: { $0.key < $1.key }) {
-            if key.hasPrefix("week:") {
-                let sun = String(key.dropFirst(5))
-                todos.append(contentsOf: scopeNoteTodos(
-                    key: key, anchor: sun, end: TodoIndex.addDuration(sun, 6, "d"),
-                    title: "Weekly note · \(sun)", text: text, today: today
-                ))
-            } else if key.hasPrefix("month:") {
-                let ym = String(key.dropFirst(6))
-                todos.append(contentsOf: scopeNoteTodos(
-                    key: key, anchor: "\(ym)-01", end: Self.monthEndIso(ym),
-                    title: "Monthly note · \(ym)", text: text, today: today
-                ))
-            } else {
-                todos.append(contentsOf: TodoIndex.parseDailyNoteTodos(date: key, notes: text,
-                                                                       today: today))
-            }
+            todos.append(contentsOf: parseFeedNote(key: key, text: text, today: today))
         }
         return todos
+    }
+
+    nonisolated static func parseFeedNote(key: String, text: String, today: String) -> [ParsedTodo] {
+        if key.hasPrefix("week:") {
+            let sun = String(key.dropFirst(5))
+            return scopeNoteTodos(key: key, anchor: sun, end: TodoIndex.addDuration(sun, 6, "d"),
+                                  title: "Weekly note · \(sun)", text: text, today: today)
+        }
+        if key.hasPrefix("month:") {
+            let ym = String(key.dropFirst(6))
+            return scopeNoteTodos(key: key, anchor: "\(ym)-01", end: Self.monthEndIso(ym),
+                                  title: "Monthly note · \(ym)", text: text, today: today)
+        }
+        return TodoIndex.parseDailyNoteTodos(date: key, notes: text, today: today)
     }
 
     /// A scope note's todos join the index like daily-note lines do — parsed against the range

@@ -54,16 +54,11 @@ public func occKey(_ id: String, _ p: YMD) -> String {
 /// Exchange uids routinely contain `@` (e.g. `…@google.com`); splitting on the first `@` truncated those
 /// so the item couldn't be found and its drawer immediately closed.
 public func sourceId(of boxId: String) -> String {
-    // Manual parse of the trailing `@Y-M-D(~p|#segN)?` — equivalent to matching
-    // `@[0-9]+-[0-9]+-[0-9]+(~p|#seg[0-9]+)?$`. This runs per box on every display-cache rebuild;
+    // Manual parse of the trailing `@Y-M-D(~p)?(#segN)?` — equivalent to matching
+    // `@[0-9]+-[0-9]+-[0-9]+(~p)?(#seg[0-9]+)?$`. This runs per box on every display-cache rebuild;
     // an uncached `.regularExpression` search here re-prepared its pattern each call and dominated
     // the week-swipe frame profile (62% of the main thread).
-    var s = boxId[...]
-    if s.hasSuffix(PROMOTED_SUFFIX) {
-        s = s.dropLast(PROMOTED_SUFFIX.count)
-    } else if let t = dropTrailingDigits(s), t.hasSuffix(SEGMENT_MARKER) {
-        s = t.dropLast(SEGMENT_MARKER.count)
-    }
+    let s = occurrenceSlice(boxId)
     guard let d = dropTrailingDigits(s), d.last == "-",
           let m = dropTrailingDigits(d.dropLast()), m.last == "-",
           let y = dropTrailingDigits(m.dropLast()), y.last == "@"
@@ -91,6 +86,13 @@ public let SEGMENT_MARKER = "#seg"
 /// The occurrence-DATE key for a box (strips the promoted + segment markers) — so a promoted bar, a
 /// month-crossing tail segment, and the timeline occurrence all resolve to the same per-occurrence date.
 public func occurrenceKey(of boxId: String) -> String {
+    let s = occurrenceSlice(boxId)
+    return s.endIndex == boxId.endIndex ? boxId : String(s)
+}
+
+/// A promoted occurrence can itself span two months. Remove any segment
+/// first so both the source lookup and note key resolve to the same row.
+private func occurrenceSlice(_ boxId: String) -> Substring {
     var s = boxId[...]
     if let t = dropTrailingDigits(s), t.hasSuffix(SEGMENT_MARKER) { // `#segN$`, sans regex (hot path)
         s = t.dropLast(SEGMENT_MARKER.count)
@@ -98,7 +100,7 @@ public func occurrenceKey(of boxId: String) -> String {
     if s.hasSuffix(PROMOTED_SUFFIX) {
         s = s.dropLast(PROMOTED_SUFFIX.count)
     }
-    return s.endIndex == boxId.endIndex ? boxId : String(s)
+    return s
 }
 
 /// Provenance/kind markers shown as tiny glyphs on an event box (see the overlay). Derived per box

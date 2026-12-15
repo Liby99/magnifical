@@ -1039,6 +1039,20 @@ struct EventDrawer: View {
         .padding(.vertical, 7)
     }
 
+    /// Keep the permission lookup out of the drawer's per-frame layout work.
+    private struct OriginalEventLabel: View {
+        let session: ProviderCalendarSession
+        let id: String
+
+        var body: some View {
+            if session.canEditEvent(boxID: id) {
+                Label("Edit original", systemImage: "pencil")
+            } else {
+                Label("Check access", systemImage: "lock")
+            }
+        }
+    }
+
     /// Provenance banner for a READ-ONLY imported event: real source name (Apple Calendar /
     /// Google Calendar / Calendar Feed) + Edit-original deep link (when derivable) + local copy.
     @ViewBuilder private var importedBanner: some View {
@@ -1051,9 +1065,9 @@ struct EventDrawer: View {
             // Calendar web link) — only when we can still derive the original's identity.
             if engine.isProviderEvent(id) {
                 Button { showProviderEditor = true } label: {
-                    Label("Edit original", systemImage: "pencil")
+                    OriginalEventLabel(session: engine.providerCalendars, id: sourceId(of: id))
                 }
-                .help(prov?.editHelp ?? "Check access to this calendar")
+                .help("Check calendar access and edit the original if available.")
                 .sheet(isPresented: $showProviderEditor, onDismiss: { load() }) {
                     ProviderEventEditor(engine: engine, boxID: sourceId(of: id))
                 }

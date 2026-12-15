@@ -98,6 +98,18 @@ public extension CalendarEngine {
         syncMonitor.externalSnapshots
     }
 
+    /// Display may split a long event into several local rows. Details and
+    /// access checks must use the original provider occurrence, including its location.
+    func externalEvent(for boxID: String) -> (calendar: ExternalCalendarSnapshot, event: ExternalCalendarSnapshot.Event)? {
+        guard let id = providerCalendars.occurrenceID(boxID) else { return nil }
+        for calendar in externalSnapshots {
+            if let event = calendar.events.first(where: { $0.id == id }) {
+                return (calendar, event)
+            }
+        }
+        return nil
+    }
+
     func externalCalendarRemoved(at id: String) -> Date? {
         syncMonitor.removedExternalCalendars[id]
     }

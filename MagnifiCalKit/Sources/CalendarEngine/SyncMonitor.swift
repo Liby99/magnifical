@@ -134,7 +134,7 @@ import Observation
         lastSyncedAt = nil
         guard cloudEnabled, case let .connected(scope) = account, let calendarID else { return }
         // Old unscoped timestamps cannot be attributed to this account or calendar.
-        let key = "cc.sync.lastFetch." + ExternalCalendarSnapshot.opaqueID(scope, calendarID)
+        let key = PrefKeys.storePrefix + "cc.sync.lastFetch." + ExternalCalendarSnapshot.opaqueID(scope, calendarID)
         timestampKey = key
         let value = defaults.double(forKey: key)
         if value > 0 {

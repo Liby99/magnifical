@@ -698,7 +698,7 @@ extension CalendarEngine {
     }
 
     /// Current wall-clock time as a fractional hour (0–24), for anchoring the timeline scroll.
-    private func nowFrac() -> CGFloat {
+    func nowFrac() -> CGFloat {
         // The now-line sits at the current instant expressed in the VIEW (main) timezone, so it lines up
         // with events once they're converted into that zone (not the device zone, which may differ).
         let c = displayedNow

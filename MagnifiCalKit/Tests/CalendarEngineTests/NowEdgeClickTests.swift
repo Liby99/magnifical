@@ -16,18 +16,29 @@ final class NowEdgeClickTests: XCTestCase {
         unsetenv("CC_DEMO_DATADIR"); super.tearDown()
     }
 
-    func testHoverAndClickOnNowTag() throws {
+    /// A fixed Wednesday with a display clock independent of the Mac's local time.
+    /// Use the two scroll limits so the tag is fully out of view in both directions.
+    private func week(atUTC utcHour: CGFloat) -> CalendarEngine {
         let e = CalendarEngine()
+        e.mainTz = "Asia/Tokyo"
+        e.now = DeadlineTZ.instant(2026, 5, 17, utcHour)
         e.viewport = Viewport(w: 1200, h: 800)
-        // Week view over TODAY (the now-line needs today in the visible window).
-        let now = Date()
-        let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+        e.weekHourH = 60
+        e.year = 2026
         e.z = 2
-        e.focus = (c.month ?? 1) - 1
-        e.week = CGFloat((firstDOW(e.year, e.focus) + (c.day ?? 1) - 1) / 7)
-        // Scroll the window AWAY from the current hour so the now-line leaves the viewport.
-        let nowFrac = CGFloat(c.hour ?? 0) + CGFloat(c.minute ?? 0) / 60
-        e.demoScrollTimelineToHour(nowFrac < 12 ? 16 : 0)
+        e.focus = 5
+        e.week = CGFloat((firstDOW(e.year, e.focus) + 16) / 7)
+        return e
+    }
+
+    func testHoverAndClickOnNowTag() throws {
+        try clickTag(atUTC: 0.25, displayedHour: 9.25)
+        try clickTag(atUTC: 9.25, displayedHour: 18.25)
+    }
+
+    private func clickTag(atUTC utcHour: CGFloat, displayedHour nowFrac: CGFloat) throws {
+        let e = week(atUTC: utcHour)
+        e.demoScrollTimelineToHour(nowFrac < 12 ? 24 : 0)
         let g = e.snapshotInput()
         let rect = try XCTUnwrap(nowEdgeTagRects(g).first, "the edge 'now' tag is up")
         let p = CGPoint(x: rect.midX, y: rect.midY)
@@ -50,18 +61,10 @@ final class NowEdgeClickTests: XCTestCase {
     func testNowTagBeatsOverlappingDeadlinePill() throws {
         // A deadline on TODAY scrolled out the same edge as "now": its mini pill and the "now"
         // tag sit beside the same column at the same edge y — overlapping. "now" must win.
-        let e = CalendarEngine()
-        e.viewport = Viewport(w: 1200, h: 800)
-        let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: Date())
-        e.z = 2
-        e.focus = (c.month ?? 1) - 1
-        e.week = CGFloat((firstDOW(e.year, e.focus) + (c.day ?? 1) - 1) / 7)
-        let nowFrac = CGFloat(c.hour ?? 0) + CGFloat(c.minute ?? 0) / 60
-        // Both out through the SAME edge: early window → both below; late window → both above.
-        let ddlHour: CGFloat = nowFrac < 12 ? (nowFrac < 6 ? 10 : 1) : (nowFrac < 18 ? 23 : 13)
-        _ = e.createDeadline(year: e.year, month: e.focus, day: c.day ?? 1, hour: ddlHour,
-                             title: "Clash", color: "red")
-        e.demoScrollTimelineToHour(nowFrac < 12 ? 16 : 2)
+        let e = week(atUTC: 9.25) // 18:15 in Tokyo
+        _ = e.createDeadline(year: e.year, month: e.focus, day: 17, hour: 20,
+                             title: "Clash", color: "red", anchorTz: e.mainTz)
+        e.demoScrollTimelineToHour(0)
         let g = e.snapshotInput()
         let tagRect = try XCTUnwrap(nowEdgeTagRects(g).first, "the 'now' tag is up")
         let d = try XCTUnwrap(e.viewDeadlines().first)
@@ -74,13 +77,9 @@ final class NowEdgeClickTests: XCTestCase {
     }
 
     func testTagRectsEmptyWhileNowVisible() {
-        let e = CalendarEngine()
-        e.viewport = Viewport(w: 1200, h: 800)
-        let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: Date())
-        e.z = 2
-        e.focus = (c.month ?? 1) - 1
-        e.week = CGFloat((firstDOW(e.year, e.focus) + (c.day ?? 1) - 1) / 7)
-        e.demoScrollTimelineToHour(max(0, CGFloat(c.hour ?? 0) - 2)) // now in view
+        let e = week(atUTC: 9.25)
+        e.demoScrollTimelineToHour(18.25)
+        XCTAssertTrue(nowLabelSpecs(e.snapshotInput()).contains { !$0.mini })
         XCTAssertTrue(nowEdgeTagRects(e.snapshotInput()).isEmpty,
                       "no tag (and so no click target) while the now-line is on-screen")
     }

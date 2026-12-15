@@ -223,12 +223,12 @@ private struct PhoneNotePanel: View {
     var body: some View {
         let storageKey = scope == "day" ? key : scope == "week" ? "week:\(key)" : "month:\(key)"
         let _ = engine.noteEdits.gen // external note writes repaint at rest
-        let text = engine.dailyNote(storageKey)
+        let draft = engine.scopeNoteDraft(key: storageKey)
+        let text = draft.text
         let title = scope == "day" ? "Daily note" : scope == "week" ? "Weekly note" : "Monthly note"
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                editing.wrappedValue = MobileScopeNote(id: storageKey, calendarID: engine.activeCalendarId,
-                                                       title: title, text: text)
+                editing.wrappedValue = MobileScopeNote(draft: draft, title: title)
             } label: {
                 Label(text.isEmpty ? "Write a note" : "Edit note", systemImage: "square.and.pencil")
                     .frame(minHeight: 44)
@@ -242,10 +242,7 @@ private struct PhoneNotePanel: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 6)
                 } else {
-                    // Managed import blocks flattened: their HTML-comment markers would render
-                    // as paragraphs in a plain markdown pass.
-                    PhoneMarkdown(text: ManagedNote.flattenManaged(text), accent: Theme.accent,
-                                  theme: theme, attachments: engine.attachments)
+                    PhoneMarkdown(note: draft, engine: engine, accent: Theme.accent, theme: theme)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

@@ -145,7 +145,7 @@ public actor InvitationKeychain {
     private func query(_ scope: String) throws -> [String: Any] {
         guard !CalendarTestSession.isolated else { throw InvitationError.disabled }
         #if DEBUG
-            let key = "dev." + scope
+            let key = PrefKeys.storePrefix + "dev." + scope
         #else
             let key = scope
         #endif

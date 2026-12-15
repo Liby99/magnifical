@@ -126,7 +126,12 @@ func calendarKitBaseDir() -> URL {
     if let test = CalendarTestSession.fallbackStore { return test }
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         ?? URL(fileURLWithPath: NSTemporaryDirectory())
-    #if DEBUG
+    #if DEBUG && os(iOS)
+        // Earlier mobile Debug builds requested Production. Never replay their
+        // edits, downloaded records, or CloudKit cursors against Development.
+        // Leave both the former Debug store and the shipping store intact.
+        return base.appendingPathComponent("CalendarKit-iOS-Development", isDirectory: true)
+    #elseif DEBUG
         // DEV ISOLATION (2026-09-29): Debug builds get their OWN data root. Debug and the
         // shipped app share a bundle id, and sharing one store + syncState while syncing to
         // TWO CloudKit environments (Debug → Development, Release → Production) made the dev

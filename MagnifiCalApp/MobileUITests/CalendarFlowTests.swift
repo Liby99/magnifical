@@ -231,7 +231,9 @@
             XCTAssertTrue(preview.waitForExistence(timeout: 5))
             XCTAssertTrue(preview.label.contains("On your calendar"))
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
-            if !app.frame.contains(preview.frame) { app.collectionViews.firstMatch.swipeUp() }
+            if !app.frame.contains(preview.frame) {
+                app.collectionViews.firstMatch.swipeUp()
+            }
             XCTAssertTrue(app.frame.contains(preview.frame))
             capture("Tokyo preview")
             tap("entry-save")
@@ -276,6 +278,120 @@
             tap("calendar-more")
             tap("Undo")
             XCTAssertEqual(try compare("Comparison after undo"), initial)
+        }
+
+        private func writeNote(_ text: String) {
+            let field = app.textViews["note-text"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.typeText(text)
+            tap("note-save")
+            XCTAssertTrue(app.buttons["note-save"].waitForNonExistence(timeout: 5))
+        }
+
+        private func task(_ line: Int, completed: Bool) -> XCUIElement {
+            let target = app.buttons["note-task-\(line)"].firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 5))
+            XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertEqual(target.value as? String, completed ? "Completed" : "Not completed")
+            XCTAssertGreaterThanOrEqual(target.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(target.frame.width, 44)
+            return target
+        }
+
+        func testScopeTaskChecksOnlyTappedLine() {
+            tap("dashboard")
+            tap("NOTE")
+            tap("edit-scope-note")
+            writeNote("Packing list\n\n- [ ] Bring tickets\n- [ ] Bring tickets")
+            task(4, completed: false).tap()
+            _ = task(3, completed: false)
+            _ = task(4, completed: true)
+            capture("Only second task completed")
+            tap("edit-scope-note")
+            let field = app.textViews["note-text"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            XCTAssertTrue(String(describing: field.value).contains("- [ ] Bring tickets\n- [x] Bring tickets done:"))
+            tap("Cancel")
+            task(4, completed: true).tap()
+            _ = task(4, completed: false)
+        }
+
+        func testRecurringEventNotesUseDistinctScopes() {
+            tap("new-event")
+            title("Harbor check")
+            let picker = app.buttons["entry-repeat"].firstMatch
+            if !picker.isHittable {
+                app.collectionViews.firstMatch.swipeUp()
+            }
+            tap("entry-repeat")
+            tap("Weekly")
+            tap("entry-save")
+            find("Harbor")
+            tap("edit-item-note")
+            writeNote("- [ ] Bring supplies")
+            _ = task(1, completed: false)
+            tap("This occurrence")
+            tap("edit-item-note")
+            writeNote("- [ ] Buy tickets")
+            task(1, completed: false).tap()
+            _ = task(1, completed: true)
+            capture("Occurrence note")
+            tap("Series notes")
+            XCTAssertEqual(task(1, completed: false).label, "Bring supplies")
+            tap("This occurrence")
+            XCTAssertEqual(task(1, completed: true).label, "Buy tickets")
+            tap("entry-done")
+            find("Harbor")
+            tap("This occurrence")
+            XCTAssertEqual(task(1, completed: true).label, "Buy tickets")
+        }
+
+        func testDisplayCopiesWithoutSigningInAfterRelaunch() {
+            func relaunch(_ payload: String) {
+                app.terminate()
+                app.launchEnvironment["CC_BENCH_PAYLOAD"] = payload
+                app.launch()
+                XCTAssertTrue(app.buttons["new-event"].waitForExistence(timeout: 15))
+            }
+
+            func checkCopy(_ title: String, label: String) {
+                find(title)
+                XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 5))
+                XCTAssertTrue(app.staticTexts[label].firstMatch.waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["entry-check-access"].firstMatch.waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["edit-original"].exists)
+                XCTAssertFalse(app.buttons["entry-edit"].exists)
+                XCTAssertFalse(app.buttons["entry-delete"].exists)
+                XCTAssertFalse(app.buttons["invite-guests"].exists)
+            }
+
+            relaunch("display-copies")
+            checkCopy("Harbor rehearsal", label: "Google Calendar · Studio schedule")
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", "Pier 3"))
+                .firstMatch.waitForExistence(timeout: 5))
+            capture("Google display copy")
+            tap("entry-check-access")
+            XCTAssertTrue(app.buttons["Calendar accounts"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["Save"].exists)
+            capture("Calendar access on receiving device")
+
+            relaunch("resume-test-store")
+            checkCopy("Winter crossing", label: "Microsoft Outlook · Field trips")
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+                format: "label CONTAINS %@ AND label CONTAINS %@", "December 31, 2026", "January 2, 2027"
+            )).firstMatch.waitForExistence(timeout: 5))
+            capture("Outlook trip after relaunch")
+            tap("entry-done")
+            checkCopy("Harbor encore", label: "Google Calendar · Studio schedule")
+            tap("entry-done")
+            tap("calendar-more")
+            tap("Calendars and sync")
+            tap("compare-calendars")
+            let code = app.descendants(matching: .any)["calendar-comparison-code"].firstMatch
+            XCTAssertTrue(code.waitForExistence(timeout: 6))
+            XCTAssertEqual(code.value as? String, "4C91 20A1 1F14")
+            capture("Same code as Mac")
         }
 
         func testDashboardNote() {

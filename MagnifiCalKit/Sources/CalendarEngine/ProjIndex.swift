@@ -172,9 +172,13 @@ public enum ProjIndex {
                 return d > acc ? d : acc
             }
         }
+        return ranked(order.compactMap { map[$0] }, today: today)
+    }
+
+    static func ranked(_ projects: [Project], today: String) -> [Project] {
         // Deterministic relevance order with the key as a total-order tiebreak. Scores computed
         // once per project, not per comparison (each score walks the task list + does date math).
-        return order.compactMap { map[$0] }
+        projects
             .map { (score: projectScore($0, today: today), p: $0) }
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.p.key < $1.p.key }
             .map(\.p)

@@ -1187,8 +1187,8 @@ public struct CalendarView: View {
                     .onAppear {
                         // Feed subscriptions are PER MagnifiCal calendar — always resolve against the
                         // engine's ACTIVE calendar at call time (switching repoints automatically).
-                        engine.icsFeedURLs = { [weak engine] in
-                            ICSFeeds.list(calendarId: engine?.activeCalendarId ?? "")
+                        engine.icsFeedURLs = { [weak calendar = engine] in
+                            ICSFeeds.list(calendarId: calendar?.activeCalendarId ?? "")
                         } // engine-triggered refreshes (Sync Now, calendar switch)
                         engine.importAppleCalendar()
                         engine.importICSFeeds(urls: ICSFeeds.list(calendarId: engine.activeCalendarId))

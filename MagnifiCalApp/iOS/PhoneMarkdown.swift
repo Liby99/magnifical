@@ -2,9 +2,8 @@
 // SwiftUI views — headings, todo rows, bullet/numbered lists, blockquotes, code blocks,
 // paragraphs — with inline spans (links, bold/italic/code) parsed via AttributedString's
 // markdown support, so links are TAPPABLE and every run is SELECTABLE (.textSelection).
-// Read-only for now: todo rows show their checked state but don't toggle — the client is
-// cloudReadOnly, and a local toggle would silently diverge from the Mac until the phone
-// write-path lands.
+// Taps are bound to the original stored line and note revision. Imported text
+// and fenced examples stay read-only.
 
 import CalendarEngine
 import CalendarRender
@@ -18,6 +17,8 @@ struct PhoneMarkdown: View {
     /// The attachment blob store — `![@kind:name](ccfile:…)` tokens render as cards when
     /// present (blobs arrive via the same CloudSync the notes ride). nil = chips only.
     var attachments: AttachmentStore?
+    var onToggle: ((Int) throws -> Void)?
+    @State private var taskError: String?
     @State private var quickLookURL: URL? // tapped card → the system Quick Look sheet
 
     var body: some View {
@@ -28,13 +29,22 @@ struct PhoneMarkdown: View {
         }
         .textSelection(.enabled)
         .quickLookPreview($quickLookURL)
+        .alert("Couldn’t update task", isPresented: Binding(
+            get: { taskError != nil }, set: {
+                if !$0 {
+                    taskError = nil
+                }
+            }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(taskError ?? "") }
     }
 
     // ── Block model ──────────────────────────────────────────────────────────────────
 
     private enum Kind {
         case heading(Int) // 1…3+ (# ## ###)
-        case todo(done: Bool)
+        case todo(done: Bool, line: Int?)
         case bullet
         case ordered(Int) // the item's own number, as written
         case quote
@@ -55,8 +65,15 @@ struct PhoneMarkdown: View {
     private func blocks() -> [Block] {
         var out: [Block] = []
         var codeLines: [String]? = nil // non-nil while inside a ``` fence
-        for raw in text.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
+        // Do not trim or flatten the entire note before numbering its lines.
+        let managed = ManagedNote.splitNote(text).managed
+        let protected: ClosedRange<Int>? = managed.isEmpty ? nil : text.range(of: managed).map { range in
+            let start = text[..<range.lowerBound].utf8.filter { $0 == 10 }.count
+            return start ... (start + managed.utf8.filter { $0 == 10 }.count)
+        }
+        for (index, raw) in text.components(separatedBy: "\n").enumerated() {
+            let isManaged = protected?.contains(index) == true
+            let line = isManaged ? ManagedNote.flattenManaged(raw) : raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("```") {
                 if let lines = codeLines {
                     out.append(Block(id: out.count, kind: .code, text: lines.joined(separator: "\n")))
@@ -77,10 +94,14 @@ struct PhoneMarkdown: View {
                 out.append(Block(id: out.count, kind: .attachment(token), text: line))
                 continue
             }
-            if let rest = strip(line, ["- [x] ", "- [X] ", "* [x] ", "* [X] "]) {
-                out.append(Block(id: out.count, kind: .todo(done: true), text: rest))
-            } else if let rest = strip(line, ["- [ ] ", "* [ ] "]) {
-                out.append(Block(id: out.count, kind: .todo(done: false), text: rest))
+            if let task = TodoIndex.taskLineParts(line) {
+                let checked = task.head.lowercased().hasSuffix("[x] ")
+                var label = task.rest
+                if checked, let stamp = TodoIndex.tokenizeLine(label).done, label.hasSuffix(" done:" + stamp) {
+                    label.removeLast(6 + stamp.count)
+                }
+                out.append(Block(id: out.count, kind: .todo(done: checked, line: isManaged ? nil : index + 1),
+                                 text: label))
             } else if line.hasPrefix("#") {
                 let level = line.prefix(while: { $0 == "#" }).count
                 let rest = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
@@ -198,11 +219,26 @@ struct PhoneMarkdown: View {
                     : level == 2 ? .headline
                     : .subheadline.weight(.semibold))
                 .padding(.top, 4)
-        case let .todo(done):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: done ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 15))
+        case let .todo(done, line):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                let mark = Image(systemName: done ? "checkmark.square.fill" : "square")
+                    .font(.body)
                     .foregroundStyle(done ? accent : Color.secondary)
+                if let line, let onToggle {
+                    Button {
+                        do { try onToggle(line) } catch { taskError = error.localizedDescription }
+                    } label: {
+                        // A compact system sheet can scale its content below the proposed size.
+                        mark.frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("note-task-\(line)")
+                    .accessibilityLabel(b.text)
+                    .accessibilityValue(done ? "Completed" : "Not completed")
+                    .accessibilityHint(done ? "Mark incomplete" : "Mark complete")
+                } else {
+                    mark
+                }
                 Text(inline(b.text))
                     .font(.callout)
                     .strikethrough(done, color: .secondary)
@@ -234,6 +270,18 @@ struct PhoneMarkdown: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(theme.text.opacity(0.06)))
         case .para:
             Text(inline(b.text)).font(.callout)
+        }
+    }
+}
+
+extension PhoneMarkdown {
+    init(note: CalendarNoteDraft, engine: CalendarEngine, accent: Color, theme: Theme) {
+        self.init(text: note.text, accent: accent, theme: theme, attachments: engine.attachments)
+        guard !engine.cloudReadOnly else { return }
+        onToggle = { line in
+            guard !NativeDash.tapsSuppressed else { return }
+            let stamp = NativeDashPanel.todayIso() + "T" + NativeDashPanel.clockNow()
+            try engine.toggleNoteTask(note, line: line, stamp: stamp)
         }
     }
 }

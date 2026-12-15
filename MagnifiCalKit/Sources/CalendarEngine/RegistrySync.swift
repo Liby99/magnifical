@@ -143,7 +143,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     private func enqueue(_ id: String) {
         if journal.outstanding[id] != nil {
             inbox.discard(id)
-            engine?.syncMonitor.listDownloadBlocked = !inbox.isEmpty
+            engine?.syncMonitor.listDownloadBlocked = !inbox.isEmpty && !inbox.waitingForZone
         }
         engine?.syncMonitor.registryPending = journal.outstanding.count
         engine?.syncMonitor.registryStorageError = journal.writeFailed
@@ -207,6 +207,8 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
             cloudLog
                 .notice("RegistrySync fetched \(e.modifications.count) modifications, \(e.deletions.count) deletions")
             applyFetched(modifications: e.modifications, deletions: e.deletions)
+        case let .didFetchRecordZoneChanges(e) where e.zoneID == zoneID:
+            if let engine { inbox.finishZone(success: e.error == nil, engine: engine) }
         case let .sentRecordZoneChanges(e):
             if !e.savedRecords.isEmpty || !e.deletedRecordIDs.isEmpty {
                 cloudLog
@@ -251,9 +253,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
             knownRecords[id] = nil
         }
         saveRecordCache()
-        guard let engine else { return }
-        inbox.receive(upserts: upserts, deletes: deletes)
-        inbox.apply(to: engine)
+        inbox.receivePage(upserts: upserts, deletes: deletes)
     }
 
     private func handleSent(_ e: CKSyncEngine.Event.SentRecordZoneChanges) {

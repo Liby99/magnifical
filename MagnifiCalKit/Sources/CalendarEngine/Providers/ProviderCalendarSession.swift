@@ -56,7 +56,9 @@ public final class ProviderCalendarSession {
         let snapshot: ExternalCalendarSnapshot
     }
 
-    @ObservationIgnored private var windows: [String: Published] = [:]
+    // Observe window replacements even when the display rows are unchanged.
+    // The authenticated revision and available actions can change independently.
+    private var windows: [String: Published] = [:]
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var pendingRefresh = false
     @ObservationIgnored private var lastSource: (id: String, provider: CalendarProvider)?
@@ -122,7 +124,7 @@ public final class ProviderCalendarSession {
             return nil
         }
         #if DEBUG
-            let environment = "development"
+            let environment = PrefKeys.storePrefix + "development"
         #else
             let environment = "distribution"
         #endif
@@ -459,7 +461,7 @@ public final class ProviderCalendarSession {
 
     /// The projection can split an event at day or year boundaries. Every
     /// display segment identifies the same 64-digit provider occurrence.
-    private func occurrenceID(_ boxID: String) -> String? {
+    func occurrenceID(_ boxID: String) -> String? {
         let prefix = "external-"
         guard boxID.hasPrefix(prefix) else { return nil }
         let digest = boxID.dropFirst(prefix.count).prefix(64)
@@ -478,6 +480,12 @@ public final class ProviderCalendarSession {
               let provider = CalendarProvider(rawValue: snapshot.provider.rawValue) else { return nil }
         lastSource = (id, provider)
         return provider
+    }
+
+    /// A display copy alone never gives this device write access. The editor
+    /// and the write request still check the current selection and revision.
+    public func canEditEvent(boxID: String) -> Bool {
+        (try? editEvent(boxID: boxID)) != nil
     }
 
     public func editEvent(boxID: String) throws -> ProviderEventEdit {

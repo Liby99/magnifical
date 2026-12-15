@@ -84,9 +84,8 @@ public enum NativeDash {
     /// regression (mounts landing inside the next gesture).
     @MainActor public static var settledSince: (id: String, at: Date)?
 
-    /// READ-ONLY panels (the iPhone drawer): checkbox toggles, row-menu writes, and quick-add
-    /// all no-op — set ONCE at launch by the phone app (like the Layout knobs; the Mac never
-    /// touches it). Display + navigation (deadline reveal, fold, open) stay live.
+    /// Hosts that need a read-only dashboard can disable checkbox toggles,
+    /// row-menu writes and quick-add without disabling navigation.
     @MainActor public static var readOnly = false
 
     /// CC_DASH_DIAG=1: keep the >50ms main-thread tripwires (diagTime) armed.
@@ -333,7 +332,7 @@ public struct NativeDashPanel: View {
             // VARIABLE-HEIGHT (subtrees — no grid math), so the layer resolves the clicked row
             // from the frames the rows themselves report into rowFrames, and consumes the event.
             // Non-row right-clicks fall through to the .contextMenu below. iOS compiles this
-            // out — the row menu is a pointer affordance (the phone client is read-only).
+            // out because the row menu uses pointer events.
             .background(DashRightClickLayer(frames: rowFrames, onHit: { todo, windowPoint in
                 // Re-resolve through `live` so the callout reflects the current parse of the line.
                 let t = live[Self.anchor(todo)] ?? todo
@@ -370,7 +369,7 @@ public struct NativeDashPanel: View {
         var a = TodoRowMenuActions()
         a.toggle = { t in toggle(t) }
         // Edit: swap the row's text for the inline markdown line editor (macOS right-click
-        // only, so the read-only phone never reaches it). Editing implies SELECTED — the row
+        // only). Editing implies SELECTED — the row
         // keeps its wash/bar during the edit and stays selected after the commit.
         a.edit = { t in
             editingRow = Self.anchor(t)
@@ -428,12 +427,16 @@ public struct NativeDashPanel: View {
         // A child lands at origin.line + 1; a sibling lands BELOW the origin's whole subtree —
         // capture the real insertion line from the note the transform actually saw.
         var newLine = origin.line + 1
-        Self.rewriteTodoLine(engine, origin) { note, ln in
+        let inserted = Self.rewriteTodoLine(engine, origin) { note, ln in
             if sibling {
                 newLine = TodoIndex.subtreeEnd(note, line: ln) + 1
                 return TodoIndex.insertSiblingTodo(note, line: ln, text: placeholder, stamp: stamp)
             }
             return TodoIndex.insertSubTodo(note, line: ln, text: placeholder)
+        }
+        guard inserted else {
+            engine.closeUndoGroup()
+            return
         }
         // A folded parent must open to show its new child (a sibling shows regardless).
         let row = "\(TodoFeed.scopeKey(origin))\0\(newLine)"
@@ -791,35 +794,41 @@ public struct NativeDashPanel: View {
     /// paths. Shared by the TODO and PROJ panels.
     public static func toggleTodo(_ engine: CalendarEngine, _ t: ParsedTodo) {
         guard !NativeDash.tapsSuppressed else { return } // pinch lift-off, not a real click
-        guard !NativeDash.readOnly else { return } // the iPhone drawer never writes
-
+        guard !NativeDash.readOnly, !engine.cloudReadOnly else { return }
         let stamp = todayIso() + "T" + clockNow()
-        rewriteTodoLine(engine, t) { TodoIndex.toggleTodoLine($0, line: $1, stamp: stamp) }
+        engine.undoableEdit {
+            rewriteTodoLine(engine, t, refresh: false) { TodoIndex.toggleTodoLine($0, line: $1, stamp: stamp) }
+        }
+        engine.todoFeedRefreshNow(today: todayIso())
     }
 
-    /// Route ANY one-line note rewrite through the same source switching as toggleTodo (daily /
-    /// occurrence / event note). `transform` is one of TodoIndex's pure line rewrites, called
-    /// with (current note, the todo's 1-based line) → new note (nil = stale anchor, same note =
-    /// no-op). Shared by the checkbox toggle and the PROJ row menu's token writes.
-    public static func rewriteTodoLine(_ engine: CalendarEngine, _ t: ParsedTodo,
-                                       _ transform: (String, Int) -> String?) {
-        guard !NativeDash.readOnly else { return } // the iPhone drawer never writes
-        if t.source == "daily" {
-            let key = t.dailyDate ?? ""
-            let cur = engine.dailyNote(key)
-            if let next = transform(cur, t.line), next != cur {
-                engine.setDailyNote(key, next)
-            }
-        } else {
-            let cur: String = t.occurrenceKey.map { engine.occNote(t.eventId, $0) }
-                ?? engine.notes(t.eventId)
-            if let next = transform(cur, t.line), next != cur {
-                engine.applyTodoNote(eventId: t.eventId, occKey: t.occurrenceKey, value: next)
-            }
+    /// A row can outlive the text it rendered while a background refresh is in
+    /// flight. Reject a different task at the same line and show the current feed.
+    @discardableResult
+    public static func rewriteTodoLine(_ engine: CalendarEngine, _ t: ParsedTodo, refresh: Bool = true,
+                                       _ transform: (String, Int) -> String?) -> Bool {
+        guard !NativeDash.readOnly, !engine.cloudReadOnly else { return false }
+        defer {
+            if refresh { engine.todoFeedRefreshNow(today: todayIso()) }
         }
-        // Self-edit: rebuild the feed NOW (the serve-stale path would leave this row's state
-        // visually stale for the coalescing window otherwise).
-        engine.todoFeedRefreshNow(today: todayIso())
+        let key = t.source == "daily" ? t.dailyDate : nil
+        let current: String
+        if let key {
+            current = engine.dailyNote(key)
+        } else {
+            guard !t.eventId.isEmpty else { return false }
+            current = t.occurrenceKey.map { engine.occNote(t.eventId, $0) } ?? engine.notes(t.eventId)
+        }
+        let lines = current.components(separatedBy: "\n")
+        guard (1 ... lines.count).contains(t.line), lines[t.line - 1] == t.raw,
+              let next = transform(current, t.line), next != current,
+              ManagedNote.splitNote(next).managed == ManagedNote.splitNote(current).managed else { return false }
+        if let key {
+            engine.setDailyNote(key, next)
+        } else {
+            engine.applyTodoNote(eventId: t.eventId, occKey: t.occurrenceKey, value: next)
+        }
+        return true
     }
 
     private func toggle(_ t: ParsedTodo) {
@@ -840,16 +849,17 @@ public struct NativeDashPanel: View {
     /// Drive EVERY selected row to `target` — resolved from the current feed by anchor — as ONE
     /// calendar-undo entry (a stray multi-check is a single ⌘Z away).
     public static func toggleSelected(_ engine: CalendarEngine, target: Bool, anchors: Set<String>) {
-        guard !NativeDash.readOnly else { return } // the iPhone drawer never writes
+        guard !NativeDash.readOnly, !engine.cloudReadOnly else { return }
         let stamp = todayIso() + "T" + clockNow()
         let todos = engine.todoFeed(today: todayIso()).filter { anchors.contains(anchor($0)) }
         engine.undoableEdit {
             for t in todos {
-                rewriteTodoLine(engine, t) {
+                rewriteTodoLine(engine, t, refresh: false) {
                     TodoIndex.toggleTodoLine($0, line: $1, checked: target, stamp: stamp)
                 }
             }
         }
+        engine.todoFeedRefreshNow(today: todayIso())
     }
 
     private func openRow(_ t: ParsedTodo) {

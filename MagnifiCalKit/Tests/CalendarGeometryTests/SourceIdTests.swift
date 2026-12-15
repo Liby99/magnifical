@@ -7,6 +7,9 @@ final class SourceIdTests: XCTestCase {
         XCTAssertEqual(sourceId(of: "tev-abc@2026-6-24"), "tev-abc") // occurrence ghost
         XCTAssertEqual(sourceId(of: "tev-abc@2026-6-24\(PROMOTED_SUFFIX)"), "tev-abc") // promoted bar
         XCTAssertEqual(sourceId(of: "tev-abc@2026-6-24\(SEGMENT_MARKER)1"), "tev-abc") // month-crossing tail
+        let promotedTail = "tev-abc@2026-6-24~p#seg2"
+        XCTAssertEqual(sourceId(of: promotedTail), "tev-abc")
+        XCTAssertEqual(occurrenceKey(of: promotedTail), "tev-abc@2026-6-24")
     }
 
     /// Imported ids bake the vendor uid in; Google/Exchange uids contain `@` — which must NOT truncate the

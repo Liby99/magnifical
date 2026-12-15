@@ -229,6 +229,7 @@ struct MobileEntryEditor: View {
                 Text("Selected weekdays").tag("weekdays")
                 Text("Yearly").tag("yearly")
             }
+            .accessibilityIdentifier("entry-repeat")
             if let rule = draft.recurrence {
                 if rule.kind == "weekdays" {
                     ForEach(0 ..< 7, id: \.self) { i in
@@ -312,7 +313,9 @@ struct MobileTimeZonePicker: View {
                         HStack {
                             Text(zone.label).foregroundStyle(.primary)
                             Spacer()
-                            if selection == zone.id { Image(systemName: "checkmark") }
+                            if selection == zone.id {
+                                Image(systemName: "checkmark")
+                            }
                         }
                         .frame(minHeight: 36)
                         .contentShape(Rectangle())
@@ -330,7 +333,9 @@ struct MobileTimeZonePicker: View {
             }
         }
         .overlay {
-            if zones.isEmpty, !choices.isEmpty { ContentUnavailableView.search(text: query) }
+            if zones.isEmpty, !choices.isEmpty {
+                ContentUnavailableView.search(text: query)
+            }
         }
         .navigationTitle("Time zone")
         .navigationBarTitleDisplayMode(.inline)
@@ -442,10 +447,15 @@ struct MobileNoteField: View {
 }
 
 struct MobileScopeNote: Identifiable {
-    let id: String
-    let calendarID: String
+    let draft: CalendarNoteDraft
     let title: String
-    let text: String
+    var id: String {
+        draft.id
+    }
+
+    var text: String {
+        draft.text
+    }
 }
 
 struct MobileNoteEditor: View {
@@ -484,12 +494,7 @@ struct MobileNoteEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         do {
-                            try engine.saveScopeNote(
-                                key: note.id,
-                                calendarID: note.calendarID,
-                                original: note.text,
-                                text: value
-                            )
+                            try engine.saveNote(note.draft, text: value)
                             dismiss()
                         } catch { self.error = error.localizedDescription }
                     }

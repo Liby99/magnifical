@@ -51,7 +51,21 @@ struct RegistryInbox {
     private var upserts: [CalendarMeta] = []
     private var deletes: Set<String> = []
 
+    private(set) var waitingForZone = false
     var isEmpty: Bool { upserts.isEmpty && deletes.isEmpty }
+
+    /// Do not adopt a calendar from a partial page. The successful end of the
+    /// registry zone fetch is the first point where primary order is known.
+    mutating func receivePage(upserts: [CalendarMeta], deletes: [String]) {
+        receive(upserts: upserts, deletes: deletes)
+        waitingForZone = !isEmpty
+    }
+
+    @MainActor mutating func finishZone(success: Bool, engine: CalendarEngine) {
+        guard success else { return }
+        waitingForZone = false
+        apply(to: engine)
+    }
 
     mutating func discard(_ id: String) {
         upserts.removeAll { $0.id == id }
@@ -70,6 +84,7 @@ struct RegistryInbox {
     }
 
     @MainActor mutating func apply(to engine: CalendarEngine) {
+        guard !waitingForZone else { return }
         if !isEmpty, engine.applyRemoteCalendars(upserts: upserts, deletes: deletes.sorted()) {
             self = RegistryInbox()
         }

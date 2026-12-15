@@ -170,7 +170,7 @@ public final class CalendarEngine {
 
     /// The native TODO feed: the fully-parsed index over the whole store, cached per
     /// (editGen, noteGen, today) — see CalendarEngine+TodoFeed.
-    var todoFeedCache: (gen: Int, noteGen: Int, today: String, todos: [ParsedTodo])?
+    var todoFeedCache: TodoFeedCache?
     /// The native PROJECTS index, same cadence — see ProjIndex.
     var projFeedCache: (gen: Int, noteGen: Int, today: String, projects: [Project])?
     var todoFeedWork: DispatchWorkItem? // coalesced burst refresh (never rebuilds on the frame path)

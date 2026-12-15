@@ -152,8 +152,7 @@ extension CalendarEngine {
 
     /// Click on the edge "now" tag: glide the timeline so the current time sits CENTERED.
     func revealNowLine() {
-        let c = Calendar.current.dateComponents([.hour, .minute], from: Date())
-        scrollTimelineToCenter(hour: CGFloat(c.hour ?? 0) + CGFloat(c.minute ?? 0) / 60)
+        scrollTimelineToCenter(hour: nowFrac())
     }
 
     /// The OFF-VIEWPORT deadline whose edge mini pill is under `p` (nil while on-screen — the

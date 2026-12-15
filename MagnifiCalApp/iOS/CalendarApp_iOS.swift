@@ -64,6 +64,15 @@ struct CalendarPhoneApp: App {
         let dir = docs.appendingPathComponent("bench-store", isDirectory: true)
         let spec = ProcessInfo.processInfo.environment["CC_BENCH_PAYLOAD"] ?? "display"
         do {
+            #if DEBUG && targetEnvironment(simulator)
+                if spec == "resume-test-store" { return }
+                if spec == "display-copies" {
+                    let url = docs.appendingPathComponent("bench-payloads/provider-transfer.json")
+                    let packet = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+                    try BenchStaging.stageDisplayCopies(packet, into: dir)
+                    return
+                }
+            #endif
             if spec.hasPrefix("documents:") {
                 let name = String(spec.dropFirst("documents:".count))
                 guard !name.isEmpty, !name.contains("/") else { throw CocoaError(.fileReadInvalidFileName) }

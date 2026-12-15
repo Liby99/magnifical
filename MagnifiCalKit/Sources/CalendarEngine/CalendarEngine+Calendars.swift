@@ -209,8 +209,10 @@ public extension CalendarEngine {
         // forever while the data sat in cal-… zones (the 2026-08 phone bring-up). If this
         // device knows ONLY the untouched default, adopt the primary cloud calendar when the
         // registry fetch delivers one.
+        let existing = registry.all
         let virgin = syncMonitor.storageIssue == nil && registry.activeId == CalendarRegistry.mainId
-            && registry.all.map(\.id) == [CalendarRegistry.mainId]
+            && existing.count == 1 && existing.first?.id == CalendarRegistry.mainId
+            && existing.first?.name == "Main" && existing.first?.order == 0
             && externalSnapshots.isEmpty && liveItemCount == 0 && items.dailyNotes.isEmpty && unsent.isEmpty
             && items.richById.isEmpty && items.trackNames == CalendarItems().trackNames
         chrome.contentRevision &+= 1
@@ -228,9 +230,16 @@ public extension CalendarEngine {
             }
             guard registry.remove(id) else { return false }
         }
-        if virgin,
-           let adopt = upserts.filter({ $0.id != CalendarRegistry.mainId })
-           .min(by: { ($0.order, $0.createdAt) < ($1.order, $1.createdAt) }) {
+        // A Main record returned by iCloud is a real document. Prefer it on equal
+        // order, then use stable metadata instead of the order pages arrived in.
+        let main = CalendarRegistry.mainId
+        let candidates = upserts.filter { $0.id == main || !deletes.contains($0.id) }
+        if virgin, let adopt = candidates.min(by: { lhs, rhs in
+            if lhs.order != rhs.order { return lhs.order < rhs.order }
+            if lhs.id == main || rhs.id == main { return lhs.id == main && rhs.id != main }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            return lhs.id < rhs.id
+        }), adopt.id != main {
             cloudLog
                 .notice(
                     "Opening the primary cloud calendar on a new device"
@@ -239,7 +248,8 @@ public extension CalendarEngine {
             // The untouched bootstrap default would linger as a dead entry in the switcher.
             // Read-only devices never push, so dropping it locally is free; writable devices
             // keep it (their first-run push may already have offered it to the registry).
-            if cloudReadOnly, registry.activeId == adopt.id, syncMonitor.storageIssue == nil {
+            if cloudReadOnly, !upserts.contains(where: { $0.id == main }),
+               registry.activeId == adopt.id, syncMonitor.storageIssue == nil {
                 _ = registry.remove(CalendarRegistry.mainId, discardUnusedMain: true)
             }
         }

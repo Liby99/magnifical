@@ -93,23 +93,31 @@ public enum PrefKeys {
     public static let altTz = "cc.view.altTz"
     /// The timeline scale-bar's per-hour height (week/day views). Persisted across launches.
     public static let weekHourH = "cc.view.weekHourH"
+    // The iOS Debug app and TestFlight share a bundle identifier. Account
+    // choices, sync dates and import consent belong to the matching data store.
+    #if DEBUG && os(iOS)
+        static let storePrefix = "ios.development."
+    #else
+        static let storePrefix = ""
+    #endif
+
     /// Apple Calendar import (see +AppleImport). Each MagnifiCal calendar subscribes to its OWN external
     /// calendars, so the enabled-state + selected ids are keyed per calendar id via these helpers.
     public static func appleEnabled(_ calendarId: String) -> String {
-        "cc.appleCal.enabled.\(calendarId)"
+        storePrefix + "cc.appleCal.enabled.\(calendarId)"
     }
 
     public static func appleCalendars(_ calendarId: String) -> String {
-        "cc.appleCal.ids.\(calendarId)"
+        storePrefix + "cc.appleCal.ids.\(calendarId)"
     }
 
     /// The PRE-multi-calendar global Apple keys — read only by the one-time migration into "Main".
-    public static let legacyAppleEnabled = "cc.appleCal.enabled"
-    public static let legacyAppleCalendars = "cc.appleCal.ids"
+    public static let legacyAppleEnabled = storePrefix + "cc.appleCal.enabled"
+    public static let legacyAppleCalendars = storePrefix + "cc.appleCal.ids"
     /// Multiple calendars ("documents"): the active calendar id + the per-device recently-opened list.
     /// The calendar LIST itself lives in calendars.json (see CalendarRegistry), not UserDefaults.
-    public static let calActiveId = "cc.cal.activeId"
-    public static let calRecents = "cc.cal.recents"
+    public static let calActiveId = storePrefix + "cc.cal.activeId"
+    public static let calRecents = storePrefix + "cc.cal.recents"
     /// The default "Main" calendar's fixed id (see CalendarRegistry.mainId) — public so the
     /// engine-less Settings window can key legacy migrations (e.g. the pre-per-calendar feed list).
     public static let mainCalendarId = "main"
