@@ -92,6 +92,7 @@ struct CalendarPhoneApp: App {
                     .background(DisplayProbe(bench: bench).allowsHitTesting(false))
             }
             .ignoresSafeArea(.keyboard)
+            .modifier(CalendarStorageStatus(engine: engine))
         }
     }
 
@@ -138,11 +139,14 @@ struct CalendarPhoneApp: App {
             } else if !CalendarEngine.isDemoMode {
                 engine.syncNow()
                 PhoneSettingsBridge.apply(engine) // consume + publish Settings ▸ MagnifiCal
-                // Census AFTER the foreground fetch has had time to apply — the systematic
-                // Mac↔phone diff (console category "census" + Files ▸ MagnifiCal/census.json).
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                    engine.logStoreCensus(reason: "foreground+8s")
-                }
+                // Only developer sessions should decode every inactive store and write a diagnostic file.
+                #if DEBUG
+                    if ProcessInfo.processInfo.environment["CC_STORE_CENSUS"] == "1" {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                            engine.logStoreCensus(reason: "foreground+8s")
+                        }
+                    }
+                #endif
             }
         }
     }

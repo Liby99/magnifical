@@ -13,7 +13,7 @@ extension CalendarEngine {
         // NEVER sync in a recording/demo session: it would pull the user's real iCloud calendar into the
         // throwaway store (a privacy leak into GIFs), defeating the isolation. Mirrors importAppleCalendar's
         // demo guard.
-        guard CloudSync.isEntitled, !Self.isDemoMode else { return }
+        guard CloudSync.isEntitled, !Self.isDemoMode, syncMonitor.storageIssue != .unreadable else { return }
         syncMonitor.activate(registry.activeId)
         let c = CloudSync(engine: self, calendarId: registry.activeId, // sync the ACTIVE calendar's zone
                           readOnly: cloudReadOnly)
@@ -44,7 +44,10 @@ extension CalendarEngine {
 
     /// Nudge a cloud fetch/push (foreground, periodic, or the Connectivity menu's "Sync Now").
     public func syncNow() {
+        retryCalendarStorage()
+        guard syncMonitor.storageIssue == nil else { return }
         flushPendingEdits()
+        guard syncMonitor.storageIssue == nil else { return }
         refreshProviderCalendars()
         cloud?.syncNow()
         registrySync?.syncNow()
@@ -53,6 +56,8 @@ extension CalendarEngine {
     /// "Sync Now" from the Connectivity menu: refresh BOTH external sources — re-import Apple Calendar and
     /// fetch/push iCloud — and reflect progress in the monitor. No-op cloud in the local-only dev build.
     public func refreshConnectivity() {
+        retryCalendarStorage()
+        guard syncMonitor.storageIssue == nil else { return }
         importAppleCalendar()
         importICSFeeds(urls: icsFeedURLs?() ?? [])
         cloud?.retryPending()
@@ -105,8 +110,42 @@ extension CalendarEngine {
     }
 
     /// ── Persistence ─────────────────────────────────────────────────────────────
+    /// Reopen only the original document. A missing file after a read error is not a new calendar.
+    public func retryCalendarStorage() {
+        switch syncMonitor.storageIssue {
+        case .unreadable:
+            let reopeningList = !registry.isOpen
+            if reopeningList {
+                registry.open()
+                guard registry.isOpen else { return }
+                store = ItemStore(calendarId: registry.activeId)
+                syncMonitor.listChangeFailed = false
+            }
+            restoreItemsFromStore(requiringExistingFile: !reopeningList)
+            guard syncMonitor.storageIssue == nil else { return }
+            caches.editGen &+= 1
+            caches.deadlineGen &+= 1
+            caches.noteGen &+= 1
+            noteEdits.gen &+= 1
+            chrome.contentRevision &+= 1
+            undoStack.removeAll()
+            redoStack.removeAll()
+            pendingUndo = nil
+            migrateAnchors()
+            restoreExternalCalendars()
+            enableCloudSyncIfEntitled()
+            refreshProviderCalendars()
+            wake()
+        case .unsaved:
+            persistNow()
+        case nil:
+            break
+        }
+    }
+
     func persistNow() {
         cancelPendingPersistence()
+        guard syncMonitor.storageIssue != .unreadable else { return }
         flushTagCacheSync() // the persisted rich.tags cache must reflect the latest note text
         let state = PersistedState(
             events: items.events,
@@ -170,7 +209,10 @@ extension CalendarEngine {
             .compactMap { attachments.resolveHash(forId: $0).map { CloudSync.filePrefix + $0 } }
         for name in up { unsent[name] = UploadIntent(delete: false) }
         for name in del { unsent[name] = UploadIntent(delete: true) }
+        let recovering = syncMonitor.storageIssue == .unsaved
         saveBaseline(state)
+        // A recovery replays the entire journal once in saveBaseline.
+        guard !recovering, syncMonitor.storageIssue == nil else { return }
         let dn = up.filter { $0.hasPrefix(CloudSync.dnotePrefix) }
             + del.filter { $0.hasPrefix(CloudSync.dnotePrefix) }.map { "-" + $0 }
         if !dn.isEmpty {
@@ -184,14 +226,22 @@ extension CalendarEngine {
     private func saveBaseline(_ state: PersistedState) {
         var disk = state
         if !unsent.isEmpty { disk.unsent = unsent }
-        store.save(disk)
+        let recovering = syncMonitor.storageIssue == .unsaved
+        // The in-memory delta baseline still advances. Incoming rows must never be echoed as
+        // local edits, even if storage runs out while receiving them. Keep unsent intents intact.
         syncedState = state
+        guard store.save(disk) else {
+            syncMonitor.storageIssue = .unsaved
+            return
+        }
+        syncMonitor.storageIssue = nil
+        if recovering { replayUploads() }
     }
 
     /// CKSyncEngine serializes asynchronously. Replay operations it may not have
     /// recorded yet, including an offline deletion with no body left to scan.
     func replayUploads(_ names: Set<String>? = nil) {
-        guard !cloudReadOnly, let onLocalChange else { return }
+        guard !cloudReadOnly, syncMonitor.storageIssue == nil, let onLocalChange else { return }
         var up = [String](), del = [String]()
         for (name, intent) in unsent where names?.contains(name) ?? true {
             if intent.delete { del.append(name) } else { up.append(name) }
@@ -312,6 +362,7 @@ extension CalendarEngine {
     }
 
     public func saveSyncState(_ data: Data?) {
+        guard syncMonitor.storageIssue == nil else { return }
         store.saveSyncState(data)
     }
 
@@ -412,6 +463,7 @@ extension CalendarEngine {
                             deadlines: [Deadline] = [], trackNames newNames: [[String]]? = nil,
                             deletedIDs: [String] = [], rich: [String: RichFields] = [:],
                             dailyNotes: [String: String] = [:]) {
+        guard syncMonitor.storageIssue != .unreadable else { return }
         flushPendingEdits()
         let dirty = Set(unsent.keys)
         let events = events.filter { !dirty.contains($0.id) }

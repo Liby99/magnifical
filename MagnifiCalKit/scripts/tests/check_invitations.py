@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Check MagnifiCal's synthetic exports with Python email and icalendar.
+
+The Swift fixture creates the input directory. All requests and example
+attendee responses stay in memory or on disk. This test never opens a socket.
+"""
+
+import argparse
+import re
+from datetime import date, datetime, timedelta, timezone
+from email import policy
+from email.message import EmailMessage
+from email.parser import BytesParser
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from icalendar import Calendar, Event, vCalAddress
+
+ORGANIZER = "organizer@example.invalid"
+GUESTS = ["guest+calendar@example.invalid", "guest.two@example.invalid"]
+SUBJECT = ("👩🏽‍💻 設計 · Cafe\u0301 " * 12).strip()
+BODY = "Line 1, room 2; notes\\path\nLine 2\nFinal line\n.\n" + "🍏" * 45
+LOCATION = "Terminal 5, café; platform \\4"
+SUMMARY = "Review, part 2; 東京"
+PARSER = BytesParser(policy=policy.default.clone(raise_on_defect=True))
+
+
+def address(value):
+    uri = urlsplit(str(value))
+    assert uri.scheme == "mailto" and not (uri.netloc or uri.query or uri.fragment)
+    return unquote(uri.path)
+
+
+def event_from(calendar_bytes, method):
+    obj = Calendar.from_ical(calendar_bytes)
+    assert str(obj["METHOD"]) == method and str(obj["VERSION"]) == "2.0"
+    assert obj["PRODID"]
+    events = obj.walk("VEVENT")
+    assert len(events) == 1 and not events[0].errors
+    return events[0]
+
+
+def check_reply(original, guest, status):
+    """Model the receiving client, without importing or authenticating replies."""
+    response = Calendar()
+    response.add("version", "2.0")
+    response.add("prodid", "-//Offline RSVP Fixture//EN")
+    response.add("method", "REPLY")
+    reply = Event()
+    for field in ("UID", "SEQUENCE", "ORGANIZER"):
+        reply[field] = original[field]
+    reply.add("dtstamp", original.decoded("DTSTAMP") + timedelta(minutes=1))
+    attendee = vCalAddress("mailto:" + guest)
+    attendee.params["PARTSTAT"] = status
+    reply.add("attendee", attendee)
+    response.add_component(reply)
+
+    mail = EmailMessage(policy=policy.SMTP)
+    mail["From"] = guest
+    mail["To"] = address(original["ORGANIZER"])
+    mail["Subject"] = status
+    mail.set_content(status)
+    mail.add_alternative(
+        response.to_ical().decode("utf-8"),
+        subtype="calendar",
+        charset="utf-8",
+        params={"method": "REPLY", "component": "VEVENT"},
+        cte="base64",
+    )
+    received = PARSER.parsebytes(mail.as_bytes())
+    part = list(received.iter_parts())[1]
+    assert part.get_param("method") == "REPLY"
+    event = event_from(part.get_payload(decode=True), "REPLY")
+    assert event["UID"] == original["UID"] and event["SEQUENCE"] == original["SEQUENCE"]
+    assert address(event["ORGANIZER"]) == received["To"].addresses[0].addr_spec == ORGANIZER
+    assert address(event["ATTENDEE"]) == received["From"].addresses[0].addr_spec == guest
+    assert event["ATTENDEE"].params["PARTSTAT"] == status
+
+
+def check(directory):
+    seen_ids = set()
+    replies = 0
+    for kind in ("timed", "day"):
+        for revision, scenario in enumerate(("request", "update", "removal", "cancel")):
+            base = directory / f"{kind}-{scenario}"
+            mail_bytes = base.with_suffix(".eml").read_bytes()
+            ics = base.with_suffix(".ics").read_bytes()
+            for raw in (mail_bytes, ics):
+                assert raw.endswith(b"\r\n") and not re.search(rb"(?<!\r)\n|\r(?!\n)", raw)
+            for line in ics.split(b"\r\n"):
+                assert len(line) <= 75
+                line.decode("utf-8")
+            assert max(map(len, mail_bytes.split(b"\r\n"))) <= 78 and mail_bytes.isascii()
+            mail = PARSER.parsebytes(mail_bytes)
+            assert mail.get_content_type() == "multipart/alternative"
+            assert len(mail["From"].addresses) == 1 and mail["From"].addresses[0].addr_spec == ORGANIZER
+            expected = GUESTS if revision < 2 else [GUESTS[revision - 2]]
+            assert [a.addr_spec for a in mail["To"].addresses] == expected
+            assert not mail.get_all("Bcc") and not mail.get_all("Cc")
+            assert str(mail["Subject"]) == SUBJECT
+            assert mail["Message-ID"] and mail["Message-ID"] not in seen_ids
+            seen_ids.add(mail["Message-ID"])
+            plain, part = mail.iter_parts()
+            assert plain.get_content_type() == "text/plain"
+            assert BODY in plain.get_content().replace("\r\n", "\n")
+            assert part.get_content_type() == "text/calendar" and part.get_content_charset() == "utf-8"
+            assert part.get_content_disposition() == "inline" and part.get_filename() == "invite.ics"
+            assert part.get_payload(decode=True) == ics
+            method = "REQUEST" if revision < 2 else "CANCEL"
+            assert part.get_param("method") == method and part.get_param("component") == "VEVENT"
+            event = event_from(ics, method)
+            assert str(event["UID"]) == f"synthetic-{kind}@example.invalid"
+            assert event.decoded("SEQUENCE") == revision
+            assert event.decoded("DTSTAMP") == mail["Date"].datetime
+            assert str(event["SUMMARY"]) == SUMMARY
+            assert str(event["LOCATION"]) == LOCATION and str(event["DESCRIPTION"]) == BODY
+            assert address(event["ORGANIZER"]) == ORGANIZER
+            attendees = event["ATTENDEE"]
+            if not isinstance(attendees, list):
+                attendees = [attendees]
+            assert [address(a) for a in attendees] == expected
+            expected_status = ("CONFIRMED", "CONFIRMED", None, "CANCELLED")[revision]
+            assert event.get("STATUS") == expected_status
+            if kind == "day":
+                start = date(2026, 11, 1)
+                duration = timedelta(days=2)
+                assert event["DTSTART"].params["VALUE"] == "DATE"
+            else:
+                start = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)
+                duration = timedelta(hours=2)
+                if revision == 0:
+                    assert all(offset in plain.get_content() for offset in ("UTC-04:00", "UTC-05:00"))
+            start += timedelta(days=int(revision != 0))
+            assert event.decoded("DTSTART") == start
+            assert event.decoded("DTEND") == start + duration
+            if method == "REQUEST":
+                for attendee in attendees:
+                    assert attendee.params["PARTSTAT"] == "NEEDS-ACTION"
+                    assert attendee.params["RSVP"] == "TRUE"
+                for status in ("ACCEPTED", "TENTATIVE", "DECLINED"):
+                    check_reply(event, address(attendees[0]), status)
+                    replies += 1
+            else:
+                assert all("RSVP" not in attendee.params for attendee in attendees)
+    print(f"Verified {len(seen_ids)} paired .eml/.ics exports and {replies} synthetic replies")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run without Python optimization so assertions are enabled.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    check(parser.parse_args().directory)

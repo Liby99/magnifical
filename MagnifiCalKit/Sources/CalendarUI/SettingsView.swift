@@ -43,6 +43,7 @@ public struct SettingsView: View {
 
 private struct AccountTab: View {
     @State private var showProviderAccounts = false
+    @State private var comparing = false
     @State private var iCloud: ICloudStatus? // nil = still probing
     // The ACTIVE MagnifiCal calendar, tracked LIVE via UserDefaults (the engine writes it on every
     // switch): import settings below are scoped to THIS calendar, and the whole import block
@@ -54,6 +55,14 @@ private struct AccountTab: View {
         Form {
             Section("iCloud") {
                 iCloudRow
+                if let engine = CalendarEngine.mainInstance {
+                    Text(engine.syncMonitor.connectivityLabel).font(.caption).foregroundStyle(.secondary)
+                    Button {
+                        comparing = true
+                    } label: {
+                        Label("Compare devices…", systemImage: "laptopcomputer.and.iphone")
+                    }
+                }
             }
             // Import scope banner — unmistakable: everything below configures ONLY this calendar.
             Section {
@@ -115,6 +124,9 @@ private struct AccountTab: View {
         }
         .formStyle(.grouped)
         .task { iCloud = await CalendarEngine.iCloudStatus() }
+        .sheet(isPresented: $comparing) {
+            if let engine = CalendarEngine.mainInstance { CalendarComparisonView(engine: engine) }
+        }
         .sheet(isPresented: $showProviderAccounts) {
             if let engine = CalendarEngine.mainInstance {
                 ProviderCalendarsView(engine: engine)
@@ -152,7 +164,7 @@ private struct AccountTab: View {
     private static func describe(_ s: ICloudStatus?) -> (String, String, Color) {
         switch s {
         case .available:
-            ("Syncing via iCloud", "Your calendar syncs across every device signed in to the same Apple ID.", .green)
+            ("iCloud available", "Check the last successful fetch and any changes awaiting upload below.", .green)
         case .localOnly:
             ("Local only", "This build isn't set up for iCloud sync — your data stays on this Mac.", .secondary)
         case .noAccount:
@@ -950,9 +962,8 @@ private struct DeveloperTab: View {
                 Button("Log Store Census") {
                     NotificationCenter.default.post(name: .logStoreCensus, object: nil)
                 }
-                Text("Writes a category-by-category item count for every calendar to the unified " +
-                    "log (subsystem dev.magnifical.calendar, category census) — diff it against the " +
-                    "iPhone's census.json to hunt sync gaps systematically.")
+                Text("Logs counts with calendar names removed in the census category. " +
+                    "Use Account → Compare devices to check the active calendar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let at = pushedAt {

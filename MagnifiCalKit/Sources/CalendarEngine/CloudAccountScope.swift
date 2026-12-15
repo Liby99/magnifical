@@ -32,6 +32,6 @@ public extension CalendarEngine {
     /// before awaiting provider work and recheck them before applying the result.
     /// A nil scope disables account access during account changes and in demos.
     var cloudAccountScope: String? {
-        Self.isDemoMode ? nil : syncMonitor.account.scope
+        Self.isDemoMode || syncMonitor.storageIssue == .unreadable ? nil : syncMonitor.account.scope
     }
 }

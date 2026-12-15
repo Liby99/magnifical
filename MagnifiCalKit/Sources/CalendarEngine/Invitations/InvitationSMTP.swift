@@ -21,10 +21,7 @@ public struct InvitationMailAccount: Equatable, Codable, Sendable {
     }
 
     public func send(_ message: InvitationMessage) async throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CC_DEMO"] == nil, env["CC_DEMO_DATADIR"] == nil, env["XCTestConfigurationFilePath"] == nil else {
-            throw InvitationError.disabled
-        }
+        guard !CalendarTestSession.isolated else { throw InvitationError.disabled }
         guard usable, message.sender == address, let number = UInt16(port),
               let endpoint = NWEndpoint.Port(rawValue: number) else { throw InvitationError.invalidSettings }
         let channel = TLSMailChannel(host: host, port: endpoint)

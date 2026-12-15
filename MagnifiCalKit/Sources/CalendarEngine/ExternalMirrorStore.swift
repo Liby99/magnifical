@@ -18,6 +18,10 @@ struct ExternalMirrorRecord: Codable, Equatable, Sendable {
         key.utf8.count == 64 && key.utf8.allSatisfy { (48 ... 57).contains($0) || (97 ... 102).contains($0) }
     }
 
+    static func validName(_ name: String) -> Bool {
+        name.hasPrefix(prefix) && validKey(String(name.dropFirst(prefix.count)))
+    }
+
     var isValid: Bool {
         guard Self.validKey(calendarID), changedAt.timeIntervalSince1970.isFinite else { return false }
         guard let snapshot else { return generation > 0 }
@@ -57,20 +61,130 @@ struct ExternalMirrorStore {
 
     private let folder: URL
     private var entries: [String: Entry] = [:]
-    private(set) var storageIssue = false
+    private var failedWrites: Set<String> = []
+    private var missingMarkers: Set<String> = []
+    private var failedDeletions: Set<String> = []
+    private(set) var listingFailed = false
+    private(set) var downloads: [String: UUID] = [:]
+
+    var storageIssue: Bool {
+        listingFailed || !failedWrites.isEmpty || !downloads.isEmpty || !failedDeletions.isEmpty
+    }
+
+    /// A durable retry marker can take the place of redelivering an entire CloudKit batch.
+    var canSaveCursor: Bool {
+        !listingFailed && missingMarkers.isEmpty && failedDeletions.isEmpty
+    }
 
     init(folder: URL) {
         self.folder = folder
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file),
-                  let value = try? JSONDecoder().decode(Entry.self, from: data),
-                  value.record.name == file.deletingPathExtension().lastPathComponent, value.record.isValid else {
-                storageIssue = true
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return
+        } catch {
+            listingFailed = true
+            return
+        }
+        for file in files {
+            let name = file.deletingPathExtension().lastPathComponent
+            guard ExternalMirrorRecord.validName(name) else { continue }
+            if file.pathExtension == "retry" {
+                downloads[name] = UUID()
                 continue
             }
-            entries[value.record.name] = value
+            guard file.pathExtension == "json" else { continue }
+            guard let data = try? Data(contentsOf: file),
+                  let value = try? JSONDecoder().decode(Entry.self, from: data),
+                  value.record.name == name, value.record.isValid else {
+                // A broken file is itself a durable reminder to request this one record.
+                downloads[name] = UUID()
+                continue
+            }
+            entries[name] = value
         }
+    }
+
+    /// Record only the opaque source id. Never store a provider URL, credential or invalid payload.
+    mutating func requireDownload(_ name: String) {
+        guard ExternalMirrorRecord.validName(name) else { return }
+        downloads[name] = UUID()
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data().write(to: folder.appendingPathComponent(name + ".retry"), options: .atomic)
+            missingMarkers.remove(name)
+        } catch {
+            missingMarkers.insert(name)
+        }
+    }
+
+    private mutating func finishDownload(_ name: String) {
+        guard downloads[name] != nil else { return }
+        do {
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(name + ".retry"))
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // The corrupt local entry has already been replaced.
+        } catch {
+            return
+        }
+        downloads.removeValue(forKey: name)
+        missingMarkers.remove(name)
+    }
+
+    /// A hard deletion received from the zone is authoritative. An unavailable
+    /// asset or an ambiguous network error must never take this path.
+    mutating func receiveDeletion(_ name: String) -> Bool {
+        guard ExternalMirrorRecord.validName(name) else { return false }
+        guard !listingFailed else {
+            failedDeletions.insert(name)
+            return false
+        }
+        let entry = entries[name]
+        let generation = entry?.record.generation ?? 0
+        let corrupt = entry == nil && downloads[name] != nil
+            && FileManager.default.fileExists(atPath: folder.appendingPathComponent(name + ".json").path)
+        guard entry?.record.snapshot != nil || corrupt, entry?.pending != true, generation < UInt64.max else {
+            failedDeletions.remove(name)
+            finishDownload(name)
+            return false
+        }
+        let calendarID = String(name.dropFirst(ExternalMirrorRecord.prefix.count))
+        let removed = ExternalMirrorRecord(calendarID: calendarID, generation: generation + 1,
+                                           revision: UUID(), changedAt: Date(), snapshot: nil)
+        guard write(removed, pending: false) else {
+            failedDeletions.insert(name)
+            return false
+        }
+        failedDeletions.remove(name)
+        finishDownload(name)
+        return entry?.record.snapshot != nil
+    }
+
+    /// Retry local work before asking for any network traffic. An unavailable
+    /// directory can become readable after the device unlocks.
+    mutating func retryLocalStorage() -> Bool {
+        var changed = false
+        if listingFailed {
+            var reopened = Self(folder: folder)
+            guard !reopened.listingFailed else { return false }
+            for name in downloads.keys where reopened.downloads[name] == nil {
+                reopened.requireDownload(name)
+            }
+            reopened.failedDeletions = failedDeletions
+            self = reopened
+            changed = true
+        }
+        for name in failedDeletions {
+            if receiveDeletion(name) || !failedDeletions.contains(name) {
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    func wantsDownload(_ name: String, ticket: UUID) -> Bool {
+        !failedDeletions.contains(name) && downloads[name] == ticket
     }
 
     var names: [String] {
@@ -91,15 +205,17 @@ struct ExternalMirrorStore {
 
     @discardableResult
     private mutating func write(_ value: ExternalMirrorRecord, pending: Bool) -> Bool {
+        guard !listingFailed else { return false }
         let entry = Entry(record: value, pending: pending)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(entry)
             try data.write(to: folder.appendingPathComponent(value.name + ".json"), options: .atomic)
             entries[value.name] = entry
+            failedWrites.remove(value.name)
             return true
         } catch {
-            storageIssue = true
+            failedWrites.insert(value.name)
             return false
         }
     }
@@ -138,10 +254,24 @@ struct ExternalMirrorStore {
     /// Older uploads must not revive removed subscriptions or lose newer data.
     @discardableResult
     mutating func receive(_ incoming: ExternalMirrorRecord) -> Bool {
-        guard incoming.isValid else { return false }
+        guard incoming.isValid else {
+            requireDownload(incoming.name)
+            return false
+        }
+        failedDeletions.remove(incoming.name)
+        let changed = merge(incoming)
+        if failedWrites.contains(incoming.name) || listingFailed {
+            requireDownload(incoming.name)
+        } else {
+            finishDownload(incoming.name)
+        }
+        return changed
+    }
+
+    private mutating func merge(_ incoming: ExternalMirrorRecord) -> Bool {
         if let local = entries[incoming.name] {
             if local.record.revision == incoming.revision {
-                if local.pending {
+                if local.pending || failedWrites.contains(incoming.name) {
                     write(local.record, pending: false)
                 }
                 return false
@@ -150,7 +280,7 @@ struct ExternalMirrorStore {
             if local.record.generation == incoming.generation,
                let remote = incoming.snapshot, let here = local.record.snapshot {
                 guard remote.accountID == here.accountID, remote.provider == here.provider else {
-                    storageIssue = true
+                    failedWrites.insert(incoming.name)
                     return false
                 }
                 // A late, wider copy can fill a previously unfetched interval.
@@ -165,7 +295,7 @@ struct ExternalMirrorStore {
                     return written && !alreadyVisible
                 }
                 if alreadyVisible {
-                    if !local.pending {
+                    if !local.pending || failedWrites.contains(incoming.name) {
                         write(local.record, pending: true)
                     }
                     return false
@@ -175,7 +305,7 @@ struct ExternalMirrorStore {
                 return write(merged, pending: true)
             }
             guard preferIncoming else {
-                if !local.pending {
+                if !local.pending || failedWrites.contains(incoming.name) {
                     write(local.record, pending: true)
                 }
                 return false

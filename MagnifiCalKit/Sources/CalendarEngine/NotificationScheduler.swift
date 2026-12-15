@@ -55,7 +55,7 @@ public final class NotificationScheduler: NSObject {
         if self.engine == nil {
             self.engine = engine
         }
-        guard Self.isSupported, !CalendarEngine.isDemoMode, !started else { return }
+        guard Self.isSupported, !CalendarTestSession.isolated, !started else { return }
         started = true
         UNUserNotificationCenter.current().delegate = self
         let nc = NotificationCenter.default
@@ -78,7 +78,7 @@ public final class NotificationScheduler: NSObject {
     /// Debounced full resync — cheap to over-call (the persist path already debounces edits 0.5s;
     /// this adds its own 1s so a burst of saves reconciles once).
     public func requestResync() {
-        guard Self.isSupported, !CalendarEngine.isDemoMode else { return }
+        guard Self.isSupported, !CalendarTestSession.isolated else { return }
         resyncWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in await self?.resyncNow() }

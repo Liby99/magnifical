@@ -21,6 +21,8 @@ struct PhoneCalendarView: View {
     let bench: PhoneBenchRunner
     let touch: TouchLayout
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @ScaledMetric(relativeTo: .body) private var toolbarSymbolSize: CGFloat = 17
     @State private var canvasViewport: Viewport?
     @State private var dockWidth: CGFloat?
     // Keep each editor attached to the presenting sheet or window throughout a resize.
@@ -101,7 +103,24 @@ struct PhoneCalendarView: View {
         }) {
             dashboard(theme: theme, docked: false)
                 .sheet(item: $sheetNote) { MobileNoteEditor(engine: engine, note: $0) }
-                .presentationDetents([.medium, .large])
+                // At accessibility sizes the full-height sheet leaves room for the
+                // active panel below the wrapped dashboard heading and tabs.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if dynamicType.isAccessibilitySize {
+                        HStack {
+                            Spacer()
+                            Button { showDash = false } label: { icon("xmark") }
+                                .buttonStyle(.plain)
+                                .glassEffect(.regular, in: .circle)
+                                .accessibilityIdentifier("dashboard.close")
+                                .accessibilityLabel("Close dashboard")
+                                .keyboardShortcut(.cancelAction)
+                        }
+                        .padding(.top, 12)
+                        .padding(.horizontal, 18)
+                    }
+                }
+                .presentationDetents(dynamicType.isAccessibilitySize ? [.large] : [.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
                 .presentationDragIndicator(.visible)
         }
@@ -218,6 +237,17 @@ struct PhoneCalendarView: View {
             // The toolbar capsules stay INSIDE the safe area (above the home indicator).
             bottomBar
         }
+        // A finger can land on the toolbar's 44 pt targets while the other is
+        // on the grid. Observe both contacts here, keeping taps on their own views.
+        .simultaneousGesture(pinch)
+        // Fires on fingers-up AND system cancellation (the @GestureState reset covers
+        // both) — close the engine's pinch so z always gets its settle-to-level tween.
+        .onChange(of: pinchActive) { _, active in
+            if !active, pinchPrev != nil {
+                pinchPrev = nil
+                engine.onMagnify(delta: 0, at: .zero, began: false, ended: true)
+            }
+        }
         // Live frame-rate readout (CC_FPS_HUD=1 or Settings ▸ MagnifiCal ▸ Frame Rate HUD). Top-leading —
         // the bottom belongs to the glass toolbar. Thresholds scale with the display's budget.
         .overlay(alignment: .topLeading) {
@@ -248,15 +278,6 @@ struct PhoneCalendarView: View {
         // slides up to put the selected event in the sheet-free top region.
         .offset(y: -canvasLift)
         .simultaneousGesture(taps)
-        .simultaneousGesture(pinch)
-        // Fires on fingers-up AND system cancellation (the @GestureState reset covers
-        // both) — close the engine's pinch so z always gets its settle-to-level tween.
-        .onChange(of: pinchActive) { _, active in
-            if !active, pinchPrev != nil {
-                pinchPrev = nil
-                engine.onMagnify(delta: 0, at: .zero, began: false, ended: true)
-            }
-        }
     }
 
     /// Navigate to a note's home scope — the phone's jumpToNoteKey: "week:<sunday>" →
@@ -343,7 +364,8 @@ struct PhoneCalendarView: View {
         MagnifyGesture()
             .updating($pinchActive) { _, s, _ in s = true }
             .onChanged { v in
-                let p = geomPoint(v.startLocation)
+                // The pane starts below the status bar. The grid extends under it.
+                let p = geomPoint(CGPoint(x: v.startLocation.x, y: v.startLocation.y + touch.safeTop))
                 if pinchPrev == nil {
                     engine.onMagnify(delta: 0, at: p, began: true, ended: false)
                     pinchPrev = 1
@@ -367,6 +389,7 @@ struct PhoneCalendarView: View {
     /// replaces it on narrow screens, preserving the full touch targets.
     private var bottomBar: some View {
         let _ = engine.chrome.contentRevision
+        let previous = engine.chrome.level == 3 ? "Week" : engine.chrome.level == 2 ? "Month" : "Year"
         return HStack(spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 Breadcrumb(engine: engine).fixedSize()
@@ -377,10 +400,18 @@ struct PhoneCalendarView: View {
                     default: engine.zoomToYear()
                     }
                 } label: {
-                    Label(engine.chrome.level == 3 ? "Week" : engine.chrome.level == 2 ? "Month" : "Year",
-                          systemImage: "chevron.backward")
-                        .font(.subheadline.weight(.medium)).padding(.horizontal, 14)
+                    ViewThatFits(in: .horizontal) {
+                        Label(previous, systemImage: "chevron.backward")
+                            .font((dynamicType.isAccessibilitySize ? Font.footnote : .subheadline).weight(.medium))
+                            .padding(.horizontal, 14).fixedSize()
+                        icon("chevron.backward")
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .accessibilityIdentifier("calendar.back")
+                .accessibilityLabel("Back to \(previous)")
+                .accessibilityShowsLargeContentViewer { Label(previous, systemImage: "chevron.backward") }
             }
             .frame(height: 44)
             .glassEffect(.regular, in: .capsule)
@@ -388,10 +419,12 @@ struct PhoneCalendarView: View {
             HStack(spacing: 0) {
                 Button { engine.goToToday() } label: { icon("calendar") }
                     .accessibilityLabel("Today")
+                    .accessibilityShowsLargeContentViewer { Label("Today", systemImage: "calendar") }
                     .accessibilityIdentifier("today")
                     .keyboardShortcut("t", modifiers: .command)
                 Button { showDash.toggle() } label: { icon("checklist") }
                     .accessibilityLabel("Dashboard")
+                    .accessibilityShowsLargeContentViewer { Label("Dashboard", systemImage: "checklist") }
                     .accessibilityIdentifier("dashboard")
                     .keyboardShortcut("j", modifiers: .command)
                 Menu {
@@ -418,12 +451,14 @@ struct PhoneCalendarView: View {
                         .keyboardShortcut("z", modifiers: [.command, .shift])
                     }
                 } label: { icon("ellipsis") }
-                .accessibilityLabel("More actions")
-                .accessibilityIdentifier("calendar-more")
+                    .accessibilityLabel("More actions")
+                    .accessibilityShowsLargeContentViewer { Label("More actions", systemImage: "ellipsis") }
+                    .accessibilityIdentifier("calendar-more")
                 Button { draft = engine.newEntry() } label: {
                     icon("plus").foregroundStyle(Theme.accent)
                 }
                 .accessibilityLabel("New event")
+                .accessibilityShowsLargeContentViewer { Label("New event", systemImage: "plus") }
                 .accessibilityIdentifier("new-event")
                 .keyboardShortcut("n", modifiers: .command)
             }
@@ -436,7 +471,8 @@ struct PhoneCalendarView: View {
     }
 
     private func icon(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 17, weight: .medium))
+        // Leave breathing room inside the same 44 pt touch target.
+        Image(systemName: name).font(.system(size: min(26, toolbarSymbolSize), weight: .medium))
             .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 

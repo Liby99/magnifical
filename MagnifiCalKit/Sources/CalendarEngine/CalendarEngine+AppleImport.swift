@@ -52,7 +52,7 @@ extension CalendarEngine {
     /// events (full-window re-fetch; Apple has no incremental cursor). Disabled/unauthorized → clears
     /// any previously-imported set. Cheap to call on launch, foreground, and settings change.
     public func importAppleCalendar() {
-        if Self.isDemoMode {
+        if CalendarTestSession.isolated {
             return
         } // recording session → never touch the user's Apple Calendar
         // Proceed unless disabled or access is explicitly DENIED. We don't require `.authorized` here:

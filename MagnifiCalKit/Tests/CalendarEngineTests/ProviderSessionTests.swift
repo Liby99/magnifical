@@ -578,3 +578,98 @@ extension ProviderSessionTests {
         XCTAssertEqual(engine.selectedId, canonical)
     }
 }
+
+extension ProviderSessionTests {
+    func testDisappearingEventDuringPreflightBlocksBothEditAndDelete() async throws {
+        for deleting in [false, true] {
+            let engine = makeEngine()
+            let fixture = try ProviderFixture(signIn + [
+                visible,
+                (200, calendar),
+                (200, event),
+                (412, [:]),
+            ]) { ordinal in
+                if ordinal == 6 {
+                    await MainActor.run {
+                        guard let copy = engine.externalSnapshots.first else { return }
+                        engine.syncMonitor.externalSnapshots = [
+                            .init(provider: copy.provider, accountID: copy.accountID, calendarID: copy.calendarID,
+                                  title: copy.title, receivedAt: copy.receivedAt.addingTimeInterval(1),
+                                  from: copy.from, to: copy.to, events: []),
+                        ]
+                    }
+                }
+            }
+            let session = ProviderCalendarSession(engine: engine, vault: MemoryProviderVault(), transport: fixture)
+            _ = await connect(session)
+            let source = try XCTUnwrap(session.accounts.first?.calendars.first)
+            await session.select(source)
+            let id = try XCTUnwrap(engine.externalSnapshots.first?.events.first?.boxID)
+            var edit = try session.editEvent(boxID: id)
+            edit.draft.title = "No longer valid"
+            do {
+                try await session.commit(edit, deleting: deleting)
+                XCTFail("Stale write was accepted")
+            } catch { XCTAssertEqual(error as? ProviderFailure, .conflict) }
+            let calls = await fixture.calls
+            XCTAssertTrue(calls.allSatisfy { $0.httpMethod == "GET" || $0.url?.host == "oauth2.googleapis.com" })
+            XCTAssertEqual(calls.count, 6)
+        }
+    }
+}
+
+/// Enter the same session during a suspended preflight without timing sleeps.
+@MainActor
+private final class OverlappingProviderEdit {
+    weak var session: ProviderCalendarSession?
+    var edit: ProviderEventEdit?
+    var failure: ProviderFailure?
+
+    func submit() async {
+        guard let session, let edit else { return XCTFail("Missing simultaneous edit") }
+        do {
+            try await session.commit(edit)
+            XCTFail("Two concurrent writes were accepted")
+        } catch { failure = error as? ProviderFailure }
+    }
+}
+
+extension ProviderSessionTests {
+    func testConcurrentSaveRejectsTheSecondWriteAndAnOldEditorCannotOverwriteTheFirst() async throws {
+        let engine = makeEngine()
+        let competing = OverlappingProviderEdit()
+        var updated = event
+        updated["summary"] = "First edit"
+        updated["etag"] = "\"2\""
+        let fixture = try ProviderFixture(signIn + [
+            visible, (200, calendar), (200, event), (200, updated),
+            (200, ["items": [updated], "nextSyncToken": "after"]),
+        ]) { ordinal in
+            if ordinal == 6 {
+                await competing.submit()
+            }
+        }
+        let session = ProviderCalendarSession(engine: engine, vault: MemoryProviderVault(), transport: fixture)
+        _ = await connect(session)
+        let source = try XCTUnwrap(session.accounts.first?.calendars.first)
+        await session.select(source)
+        let id = try XCTUnwrap(engine.externalSnapshots.first?.events.first?.boxID)
+        var first = try session.editEvent(boxID: id)
+        var second = first
+        first.draft.title = "First edit"
+        second.draft.title = "Old editor"
+        competing.session = session
+        competing.edit = second
+        let saved = try await session.commit(first)
+        XCTAssertEqual(saved, id)
+        XCTAssertEqual(competing.failure, .busy)
+        do {
+            try await session.commit(second)
+            XCTFail("A stale editor made another request")
+        } catch { XCTAssertEqual(error as? ProviderFailure, .conflict) }
+        let calls = await fixture.calls
+        XCTAssertEqual(calls.count, 8)
+        XCTAssertEqual(calls.filter { $0.httpMethod == "PATCH" }.count, 1)
+        XCTAssertEqual(engine.externalSnapshots.first?.events.first?.title, "First edit")
+    }
+}

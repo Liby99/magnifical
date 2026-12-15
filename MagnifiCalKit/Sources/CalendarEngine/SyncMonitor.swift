@@ -19,8 +19,34 @@ import Observation
         pendingUploadCount + externalPending + registryPending
     }
 
+    public enum StorageIssue: Equatable {
+        case unreadable, unsaved
+
+        public var message: String {
+            switch self {
+            case .unreadable:
+                "MagnifiCal couldn’t read this calendar or the calendar list. Check storage or restore a readable copy, then try again."
+            case .unsaved:
+                "Changes are in memory only. Keep MagnifiCal open, check available storage and try saving again."
+            }
+        }
+    }
+
+    public internal(set) var storageIssue: StorageIssue?
     public internal(set) var externalStoreError = false
     var registryStorageError = false
+    public internal(set) var listChangeFailed = false
+    public internal(set) var listDownloadBlocked = false
+
+    public func dismissListChangeFailure() {
+        listChangeFailed = false
+    }
+
+    public var calendarListIssue: String? {
+        if listDownloadBlocked { return "Couldn’t save the calendar list from iCloud. Check storage and sync again." }
+        if listChangeFailed { return "Couldn’t update the calendar list. Check storage and try the change again." }
+        return nil
+    }
     public let cloudEnabled: Bool
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -49,6 +75,8 @@ import Observation
     }
 
     public var syncIssue: String? {
+        if let storageIssue { return storageIssue.message }
+        if let calendarListIssue { return calendarListIssue }
         if registryStorageError {
             return "Couldn’t save pending calendar list changes on this device."
         }
@@ -66,6 +94,8 @@ import Observation
     }
 
     public var connectivityLabel: String {
+        if let storageIssue { return storageIssue.message }
+        if let calendarListIssue { return calendarListIssue }
         guard cloudEnabled else { return "iCloud: Local only" }
         if let message = accountMessage ?? syncIssue {
             return message
@@ -127,7 +157,7 @@ import Observation
             return
         }
         failures[source]?.remove(phase)
-        guard source == .calendar, phase == .download, let timestampKey else { return }
+        guard source == .calendar, phase == .download, storageIssue == nil, !externalStoreError, let timestampKey else { return }
         lastSyncedAt = date
         defaults.set(date.timeIntervalSince1970, forKey: timestampKey)
     }

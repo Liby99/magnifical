@@ -1267,6 +1267,7 @@ public struct CalendarView: View {
         // Publish the quick-ask callout binding for the app's ⌘I command: calendar window key →
         // ⌘I toggles the callout; no calendar window → the command falls back to the full window.
         .focusedSceneValue(\.assistantCallout, $showAssistantCallout)
+        .modifier(CalendarStorageStatus(engine: engine))
     }
 
     /// The window toolbar. Extracted to a builder so the type-checker doesn't choke on the whole body,

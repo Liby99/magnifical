@@ -79,6 +79,37 @@ final class CalendarInvitationTests: XCTestCase {
         XCTAssertFalse(calendar.contains("RSVP=TRUE"))
     }
 
+    func testReschedulingTheSavedEventAcrossDSTPreservesMeetingIdentity() throws {
+        let engine = CalendarEngine()
+        let base = engine.newEntry(on: YMD(2026, 2, 7), hour: 12)
+        var draft = base
+        draft.title = "Saturday meeting"
+        draft.zone = "America/New_York"
+        let id = try engine.saveEntry(draft, original: base)
+        let initial = try XCTUnwrap(engine.invitationOccurrence(for: id))
+        let original = try XCTUnwrap(engine.entryDraft(for: id))
+        var moved = original
+        moved.title = "Sunday meeting"
+        moved.start = original.start.addingTimeInterval(86400)
+        moved.end = original.end.addingTimeInterval(86400)
+        let updatedID = try engine.saveEntry(moved, original: original)
+        let update = try XCTUnwrap(engine.invitationOccurrence(for: updatedID))
+        XCTAssertEqual(update.uid, initial.uid)
+        XCTAssertEqual(update.start.timeIntervalSince(initial.start), 23 * 3600)
+        XCTAssertEqual(update.title, moved.title)
+        let mail = try InvitationMessage(
+            occurrence: update,
+            sender: "host@example.invalid",
+            guests: "guest@example.invalid",
+            subject: "Change",
+            body: "",
+            sequence: 1
+        )
+        let ics = mail.calendar.replacingOccurrences(of: "\r\n ", with: "")
+        XCTAssertTrue(ics.contains("UID:" + initial.uid))
+        XCTAssertTrue(ics.contains("DTSTART:20260308T160000Z"))
+    }
+
     func testRejectsHeaderInjectionAndControlCharacters() throws {
         let (_, occurrence) = try fixture()
         func build(_ guest: String = "guest@example.invalid", from: String = "a@example.invalid",

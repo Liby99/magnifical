@@ -16,7 +16,21 @@ public struct InvitationComposer: View {
     @State private var subject = ""
     @State private var location = ""
     @State private var bodyText = ""
-    @State private var method = InvitationMessage.Method.request
+    private enum Action {
+        case request, removeGuests, cancel
+
+        func suggestedSubject(_ title: String) -> String {
+            switch self {
+            case .request: title
+            case .removeGuests: "Invitation withdrawn · " + title
+            case .cancel: "Cancelled · " + title
+            }
+        }
+    }
+
+    @State private var action = Action.request
+    @State private var removalRecipients = ""
+    @State private var selectedRemovals = Set<String>()
     @State private var sequence = 0
     @State private var remember = false
     @State private var showingServer = false
@@ -103,14 +117,46 @@ public struct InvitationComposer: View {
         .keyboardShortcut(.cancelAction)
     }
 
+    private var targetGuests: String {
+        guard action == .removeGuests else { return guests }
+        guard let receipt, !receipt.guests.isEmpty else { return removalRecipients }
+        return receipt.guests.filter { selectedRemovals.contains($0) }.joined(separator: ", ")
+    }
+
+    @ViewBuilder
+    private var recipients: some View {
+        if action == .removeGuests, let receipt, !receipt.guests.isEmpty {
+            Text("Select guests to remove").font(.subheadline)
+            ForEach(receipt.guests, id: \.self) { guest in
+                Toggle(guest, isOn: Binding(get: { selectedRemovals.contains(guest) }, set: { selected in
+                    if selected {
+                        selectedRemovals.insert(guest)
+                    } else {
+                        selectedRemovals.remove(guest)
+                    }
+                    edited = true
+                }))
+            }
+        } else {
+            addressField("To", text: action == .removeGuests ? $removalRecipients : $guests)
+                .accessibilityIdentifier("invite-to")
+        }
+    }
+
     private var reviewButton: some View {
         Button("Review") {
             do {
-                guard let event, engine.invitationOccurrence(for: boxID) == event else { throw InvitationError.changed }
-                let mail = try InvitationMessage(occurrence: event, sender: account.address, guests: guests,
+                guard let event, engine.invitationOccurrence(for: boxID) == event,
+                      try engine.lastInvitation(for: event) == receipt else { throw InvitationError.changed }
+                let mail = try InvitationMessage(occurrence: event, sender: account.address,
+                                                 guests: targetGuests,
                                                  subject: subject, body: bodyText, location: location,
-                                                 method: method, sequence: sequence)
-                preview = Preview(mail: mail, occurrence: event, account: account)
+                                                 method: action == .request ? .request : .cancel, sequence: sequence,
+                                                 scope: action == .removeGuests ? .selectedGuests : .entireMeeting)
+                try mail.validate(previous: receipt)
+                var sender = account
+                sender.address = mail.sender
+                preview = Preview(mail: mail, occurrence: event, account: sender)
             } catch { self.error = error.localizedDescription }
         }
         .disabled(event == nil || loading)
@@ -130,30 +176,44 @@ public struct InvitationComposer: View {
                 }
                 Section {
                     addressField("From", text: $account.address).accessibilityIdentifier("invite-from")
-                    addressField("To", text: $guests).accessibilityIdentifier("invite-to")
+                    recipients
                     TextField("Subject", text: $subject).accessibilityIdentifier("invite-subject")
                     TextField("Location", text: $location)
                     TextField("Message", text: $bodyText, axis: .vertical)
                         .lineLimit(3 ... 12).accessibilityIdentifier("invite-message")
                 } footer: {
-                    Text(
-                        "Separate guests with commas. Everyone sees the guest list. Your calendar notes and attachments stay private."
-                    )
+                    if action == .removeGuests {
+                        Text(
+                            "Only the guests being removed receive this message. They see each other’s addresses. The meeting continues for everyone else."
+                        )
+                    } else if action == .cancel {
+                        Text("Include everyone still invited. This cancels the entire meeting.")
+                    } else {
+                        Text(
+                            "Separate guests with commas. Everyone sees the guest list. Your calendar notes and attachments stay private."
+                        )
+                    }
                 }
                 Section {
-                    Picker("Send as", selection: $method) {
-                        Text(sequence == 0 ? "Invitation" : "Update").tag(InvitationMessage.Method.request)
-                        Text("Cancellation").tag(InvitationMessage.Method.cancel)
+                    Picker("Send as", selection: $action) {
+                        Text(sequence == 0 ? "Invitation" : "Update").tag(Action.request)
+                        if receipt?.cancelled != true, receipt?.guests.count != 1 {
+                            Text("Remove guests").tag(Action.removeGuests)
+                        }
+                        Text("Cancel meeting").tag(Action.cancel)
                     }
-                    .onChange(of: method) { _, choice in
-                        if choice == .cancel {
+                    .accessibilityIdentifier("invite-action")
+                    .onChange(of: action) { old, choice in
+                        if choice != .request {
                             sequence = max(1, sequence)
                         }
-                        subject = choice == .cancel ? "Cancelled · " + event.title : event.title
+                        if subject == old.suggestedSubject(event.title) {
+                            subject = choice.suggestedSubject(event.title)
+                        }
                         edited = true
                     }
                     Stepper("Revision \(sequence)", value: $sequence,
-                            in: max(method == .cancel ? 1 : 0, (receipt?.sequence ?? -1) + 1) ... Int(Int32.max))
+                            in: max(action == .request ? 0 : 1, (receipt?.sequence ?? -1) + 1) ... Int(Int32.max))
                     if let receipt, !receipt.accepted {
                         Label("A previous submission was not confirmed. Check for delivery before resending.",
                               systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -175,6 +235,7 @@ public struct InvitationComposer: View {
         .scrollDismissesKeyboard(.interactively)
         .onChange(of: [
             guests,
+            removalRecipients,
             subject,
             location,
             bodyText,
@@ -324,7 +385,9 @@ private struct InvitationReview: View {
                     Text("To \(mail.recipients.joined(separator: ", "))")
                     Divider()
                     Text(mail.text).accessibilityIdentifier("invite-preview")
-                    Label("invite.ics · \(mail.method == .cancel ? "Cancellation" : "Calendar request")",
+                    let type = mail.removesGuests ? "Guest removal" :
+                        (mail.method == .cancel ? "Meeting cancellation" : "Calendar request")
+                    Label("invite.ics · \(type) · Revision \(String(mail.sequence))",
                           systemImage: "calendar.badge.clock")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }

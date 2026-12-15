@@ -38,9 +38,11 @@ public struct ProviderCalendar: Identifiable, Equatable, Sendable {
     }
 }
 
-struct ProviderOccurrence: Sendable {
+struct ProviderOccurrence: Equatable, Sendable {
     let sourceID: String
     let version: String?
+    let modified: Date?
+    let moved: Bool
     let recurring: Bool
     let canEditLocation: Bool
     let restriction: ProviderFailure?

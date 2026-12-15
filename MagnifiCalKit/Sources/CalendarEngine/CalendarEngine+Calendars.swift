@@ -94,8 +94,9 @@ public extension CalendarEngine {
     func switchCalendar(to id: String, persistCurrent: Bool = true) {
         guard id != registry.activeId, registry.meta(id) != nil else { return }
         commitTxn() // flush any pending edit on the current calendar
-        if persistCurrent {
+        if persistCurrent, syncMonitor.storageIssue != .unreadable {
             persistNow()
+            guard syncMonitor.storageIssue == nil else { return }
         }
         cancelPendingPersistence()
         calCountCache[registry.activeId] = liveItemCount // menu count for the calendar we're leaving
@@ -145,11 +146,18 @@ public extension CalendarEngine {
     }
 
     /// ── Create ──────────────────────────────────────────────────────────────────────────────────
-    /// Create a new empty calendar and switch into it. Returns its id. A blank name falls back to "Untitled".
+    /// Return the new id only after the calendar list is safely stored.
     @discardableResult
-    func createCalendar(named name: String) -> String {
+    func createCalendar(named name: String) -> String? {
+        guard syncMonitor.storageIssue == nil else { return nil }
+        flushPendingEdits()
+        guard syncMonitor.storageIssue == nil else { return nil }
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let meta = registry.create(name: t.isEmpty ? "Untitled" : t)
+        guard let meta = registry.create(name: t.isEmpty ? "Untitled" : t) else {
+            syncMonitor.listChangeFailed = true
+            return nil
+        }
+        syncMonitor.listChangeFailed = false
         switchCalendar(to: meta.id) // starts item sync for the new zone + registrySync if needed
         registrySync?.upsertCalendar(meta.id) // publish the new calendar to the synced registry
         return meta.id
@@ -157,15 +165,20 @@ public extension CalendarEngine {
 
     /// ── Remove ──────────────────────────────────────────────────────────────────────────────────
     /// Delete the current calendar (and all its data) and switch to the most-recent other one. No-op when
-    /// it's the only calendar. The current calendar isn't persisted first — it's being thrown away.
+    /// it is the only calendar. Keep the existing document intact if the list write fails.
     func removeCurrentCalendar() {
-        guard canRemoveCalendar else { return } // never the last calendar, never Main
+        guard canRemoveCalendar, syncMonitor.storageIssue == nil else { return } // never the last calendar, never Main
         let list = registry.all
         let doomed = registry.activeId
-        let fallback = recentCalendars.first?.id ?? list.first(where: { $0.id != doomed })!.id
-        switchCalendar(to: fallback, persistCurrent: false) // stops the doomed calendar's item sync
-        registrySync?.removeCalendar(doomed) // drop it from the synced calendar registry
-        registry.remove(doomed) // registry entry + local directory
+        guard let fallback = recentCalendars.first?.id ?? list.first(where: { $0.id != doomed })?.id else { return }
+        switchCalendar(to: fallback)
+        guard registry.activeId == fallback, syncMonitor.storageIssue == nil,
+              registry.remove(doomed) else {
+            syncMonitor.listChangeFailed = true
+            return
+        }
+        syncMonitor.listChangeFailed = false
+        registrySync?.removeCalendar(doomed)
         calCountCache.removeValue(forKey: doomed)
         wake()
     }
@@ -175,7 +188,11 @@ public extension CalendarEngine {
     func renameCurrentCalendar(_ name: String) {
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        registry.rename(registry.activeId, to: t)
+        guard registry.rename(registry.activeId, to: t) else {
+            syncMonitor.listChangeFailed = true
+            return
+        }
+        syncMonitor.listChangeFailed = false
         chrome.contentRevision &+= 1
         registrySync?.upsertCalendar(registry.activeId) // propagate the new name to other devices
         wake()
@@ -184,44 +201,50 @@ public extension CalendarEngine {
     /// ── Inbound registry changes (from RegistrySync on another device) ────────────────────────────
     /// Merge a remote calendar-list change: add/rename entries, and remove deleted ones. If the OPEN
     /// calendar was deleted elsewhere, switch to a fallback first (never persist the doomed calendar).
-    func applyRemoteCalendars(upserts: [CalendarMeta], deletes: [String]) {
+    @discardableResult
+    func applyRemoteCalendars(upserts: [CalendarMeta], deletes: [String]) -> Bool {
         // VIRGIN-DEVICE ADOPTION (evaluated BEFORE the upserts land): a fresh install boots on
         // the bootstrap default ("Main" — empty, and typically absent from the cloud registry)
         // and nothing ever activated a real calendar, so the device rendered an empty calendar
         // forever while the data sat in cal-… zones (the 2026-08 phone bring-up). If this
         // device knows ONLY the untouched default, adopt the primary cloud calendar when the
         // registry fetch delivers one.
-        let virgin = registry.activeId == CalendarRegistry.mainId
+        let virgin = syncMonitor.storageIssue == nil && registry.activeId == CalendarRegistry.mainId
             && registry.all.map(\.id) == [CalendarRegistry.mainId]
             && externalSnapshots.isEmpty && liveItemCount == 0 && items.dailyNotes.isEmpty && unsent.isEmpty
             && items.richById.isEmpty && items.trackNames == CalendarItems().trackNames
         chrome.contentRevision &+= 1
-        for m in upserts {
-            registry.upsertRemote(m)
-        }
-        for id in deletes where registry.meta(id) != nil {
+        guard registry.upsertRemote(upserts) else { return false }
+        for id in deletes where id != CalendarRegistry.mainId {
+            let calendars = allCalendars
+            guard !calendars.isEmpty else { return false }
+            guard calendars.contains(where: { $0.id == id }) else { continue }
             if id == registry.activeId {
-                let fallback = allCalendars.first { $0.id != id }?.id ?? registry.create(name: "Main").id
+                flushPendingEdits()
+                guard syncMonitor.storageIssue == nil else { return false }
+                guard let fallback = calendars.first(where: { $0.id != id })?.id
+                    ?? registry.create(name: "Main")?.id else { return false }
                 switchCalendar(to: fallback, persistCurrent: false)
             }
-            registry.remove(id)
+            guard registry.remove(id) else { return false }
         }
         if virgin,
            let adopt = upserts.filter({ $0.id != CalendarRegistry.mainId })
            .min(by: { ($0.order, $0.createdAt) < ($1.order, $1.createdAt) }) {
             cloudLog
                 .notice(
-                    "Adopting cloud calendar \(adopt.id, privacy: .public) (\(adopt.name, privacy: .public)) — fresh device was on the pristine default"
+                    "Opening the primary cloud calendar on a new device"
                 )
             switchCalendar(to: adopt.id, persistCurrent: false)
             // The untouched bootstrap default would linger as a dead entry in the switcher.
             // Read-only devices never push, so dropping it locally is free; writable devices
             // keep it (their first-run push may already have offered it to the registry).
-            if cloudReadOnly {
-                registry.remove(CalendarRegistry.mainId)
+            if cloudReadOnly, registry.activeId == adopt.id, syncMonitor.storageIssue == nil {
+                _ = registry.remove(CalendarRegistry.mainId, discardUnusedMain: true)
             }
         }
         wake()
+        return true
     }
 
     /// ── Cloud teardown (switch/remove) ────────────────────────────────────────────────────────────

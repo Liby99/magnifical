@@ -358,24 +358,22 @@ struct MobileNoteField: View {
             .font(.body)
             .accessibilityLabel("Notes")
             .accessibilityIdentifier("note-text")
-        HStack {
-            Button {
-                append("- [ ] ")
-                focused = true
-            } label: {
-                Label("To-do", systemImage: "checklist")
+        // Keep the actions on a single line when they fit. In a narrow window or
+        // with large text, give each label a row instead of wrapping it mid-word.
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                addTask
+                Spacer()
+                attachment
             }
-            Spacer()
-            if importing {
-                ProgressView()
+            VStack(alignment: .leading, spacing: 8) {
+                addTask
+                attachment
             }
-            Button { picker = true } label: {
-                Label("Attach", systemImage: "paperclip")
-            }
-            .disabled(importing)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.borderless)
-        .frame(minHeight: 44)
+        .labelStyle(.titleAndIcon)
         .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
             do {
                 let url = try result.get()
@@ -409,6 +407,33 @@ struct MobileNoteField: View {
         })) {
             Button("OK", role: .cancel) {}
         } message: { Text(problem ?? "") }
+    }
+
+    private var addTask: some View {
+        Button {
+            append("- [ ] ")
+            focused = true
+        } label: {
+            Label("To-do", systemImage: "checklist")
+                .fixedSize()
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+    }
+
+    private var attachment: some View {
+        HStack {
+            if importing {
+                ProgressView()
+            }
+            Button { picker = true } label: {
+                Label("Attach", systemImage: "paperclip")
+                    .fixedSize()
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(importing)
+        }
     }
 
     private func append(_ line: String) {

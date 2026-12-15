@@ -87,6 +87,7 @@
             XCTAssertTrue(calendar.canEdit)
             XCTAssertEqual(try session.editEvent(boxID: event.boxID).draft.title, "Design review")
             try await capture("accounts", ProviderCalendarsView(engine: engine))
+            try await capture("compare", CalendarComparisonView(engine: engine))
             try await capture("years", ProviderYearRefreshView(engine: engine, calendar: calendar))
             try await capture("editor", ProviderEventEditor(engine: engine, boxID: event.boxID))
             try await capture(

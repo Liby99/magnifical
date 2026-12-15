@@ -40,16 +40,15 @@ public extension CalendarEngine {
             } else {
                 ["unreadable": true]
             }
-            entry["id"] = meta.id
-            entry["name"] = meta.name
+            entry["id"] = Self.censusKey(meta.id)
             entry["active"] = active
             if active {
                 // Sync-layer state (active calendar only — that's whose CloudSync is running).
                 entry["recordCache"] = cloud?.recordCacheCount ?? -1
                 entry["pendingSends"] = cloud?.pendingSendCount ?? -1
-                // The import display layer (EventKit/feeds) — per-device by design; the phone
-                // reads 0 here until it grows its own importer. Split so store-vs-import
-                // discrepancies can't be conflated.
+                // Distinguish rendered segments from whole occurrences in external display copies.
+                entry["savedSources"] = externalSnapshots.count
+                entry["savedOccurrences"] = externalSnapshots.reduce(0) { $0 + $1.events.count }
                 entry["importedLayer"] = ["events": imported.events.count,
                                           "bands": imported.bands.count]
             }
@@ -57,15 +56,14 @@ public extension CalendarEngine {
         }
         return [
             "device": Self.censusDeviceLabel,
-            "activeCalendar": registry.activeId,
+            "activeCalendar": Self.censusKey(registry.activeId),
             "cloudReadOnly": cloudReadOnly,
             "calendars": calendars,
         ]
     }
 
-    /// Log the census (category "census"); on iOS also write Documents/census.json for the
-    /// Files app. Called at phone launch + after foreground sync, and from the Mac's
-    /// Settings ▸ Developer ▸ "Log Store Census".
+    /// Available from the Mac developer settings and via CC_STORE_CENSUS=1 in mobile debug builds.
+    /// Only local diagnostic counts and opaque identifiers are written.
     func logStoreCensus(reason: String) {
         let doc = storeCensus()
         guard let data = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]),
@@ -74,7 +72,7 @@ public extension CalendarEngine {
         // (a whole-document line was exactly the truncation trap the sync logs hit).
         censusLog
             .notice(
-                "census (\(reason, privacy: .public)) device=\(Self.censusDeviceLabel, privacy: .public) active=\(self.registry.activeId, privacy: .public)"
+                "census (\(reason, privacy: .public)) device=\(Self.censusDeviceLabel, privacy: .public) active=\(Self.censusKey(self.registry.activeId), privacy: .public)"
             )
         for cal in (doc["calendars"] as? [[String: Any]]) ?? [] {
             if let cdata = try? JSONSerialization.data(withJSONObject: cal, options: [.sortedKeys]),
@@ -82,20 +80,24 @@ public extension CalendarEngine {
                 censusLog.notice("census \(cjson, privacy: .public)")
             }
         }
-        #if os(iOS)
+        #if os(iOS) && DEBUG
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("census.json")
             if let pretty = try? JSONSerialization.data(withJSONObject: doc,
                                                         options: [.prettyPrinted, .sortedKeys]) {
-                try? pretty.write(to: url)
+                try? pretty.write(to: url, options: .atomic)
             }
         #endif
         _ = json // assembled above to validate the document serializes as one piece
     }
 
+    private static func censusKey(_ id: String) -> String {
+        String(ExternalCalendarSnapshot.opaqueID("census-v1", id).prefix(16))
+    }
+
     private static var censusDeviceLabel: String {
         #if os(iOS)
-            "iphone"
+            "ios"
         #else
             "mac"
         #endif
@@ -148,7 +150,8 @@ public extension CalendarEngine {
             return p
         }
         if let dash = id.firstIndex(of: "-") {
-            return String(id[..<dash])
+            let prefix = String(id[..<dash])
+            return ["tev", "bev", "ddl", "new", "newb", "seg", "one", "external"].contains(prefix) ? prefix : "other"
         }
         return id.count >= 20 ? "cuid" : "other"
     }

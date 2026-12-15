@@ -101,6 +101,16 @@ struct ProviderClient: Sendable {
                 throw method == "GET" ? ProviderFailure.invalidResponse : ProviderFailure.uncertain
             }
             return result
+        case 400:
+            // Graph may signal an expired delta cursor with a 400 instead of
+            // 410. Only that specific error permits restarting a bounded read.
+            if provider == .microsoft, method == "GET", url.path.hasSuffix("/calendarView/delta"),
+               let root = try? JSONSerialization.jsonObject(with: data) as? Object,
+               let error = root["error"] as? Object,
+               (error["code"] as? String)?.lowercased() == "syncstatenotfound" {
+                throw ProviderFailure.gone
+            }
+            throw ProviderFailure.invalidResponse
         case 401: throw ProviderFailure.reconnect
         case 403:
             // Google also reports quota exhaustion as 403. Never surface the
@@ -156,12 +166,11 @@ struct ProviderClient: Sendable {
             let next = result[google ? "nextPageToken" : "@odata.nextLink"]
             let last = result[google ? "nextSyncToken" : "@odata.deltaLink"]
             let key = google ? "items" : "value"
-            if let items = result[key] as? [Object] {
-                for item in items {
-                    try apply(item)
-                }
-            } else if !google || result[key] != nil || (last == nil && next == nil) {
-                throw ProviderFailure.incomplete
+            // An explicit empty list completes a page. A continuation alone
+            // cannot prove that the response included every event.
+            guard let items = result[key] as? [Object] else { throw ProviderFailure.incomplete }
+            for item in items {
+                try apply(item)
             }
             guard let next else {
                 guard let last else { return nil }

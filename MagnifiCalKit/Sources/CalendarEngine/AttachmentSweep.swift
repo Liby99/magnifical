@@ -13,6 +13,7 @@ public struct AttachmentSweepResult: Sendable, Equatable {
     public var sweptBytes = 0
     public var inGrace = 0 // unreferenced but sighted too recently to delete
     public var referenced = 0
+    public var incomplete = false
 }
 
 public extension CalendarEngine {
@@ -35,7 +36,11 @@ public extension CalendarEngine {
     func sweepAttachments(now: Date = Date()) -> AttachmentSweepResult {
         var r = AttachmentSweepResult()
         var sighted: Set<String> = []
-        for row in attachmentInventory() {
+        guard let rows = completeAttachmentInventory() else {
+            r.incomplete = true
+            return r
+        }
+        for row in rows {
             guard let meta = row.meta else { continue } // ghost: no local blob, nothing to sweep
             if !row.refs.isEmpty {
                 sighted.insert(row.id)
@@ -61,15 +66,14 @@ public extension CalendarEngine {
     /// then), at most once per calendar day. Inert in demo recordings and under tests (both
     /// redirect the store), and only the LIVE engine sweeps — SwiftUI's throwaway engines don't.
     func scheduleAttachmentSweep() {
-        guard !Self.isDemoMode,
-              ProcessInfo.processInfo.environment["CC_DEMO_DATADIR"] == nil else { return }
+        guard !CalendarTestSession.isolated else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
             guard let self, Self.mainInstance === self else { return }
             let key = "cc.attachments.lastSweepDay"
             let today = isoDayString()
             guard UserDefaults.standard.string(forKey: key) != today else { return }
+            guard !self.sweepAttachments().incomplete else { return }
             UserDefaults.standard.set(today, forKey: key)
-            self.sweepAttachments()
         }
     }
 }

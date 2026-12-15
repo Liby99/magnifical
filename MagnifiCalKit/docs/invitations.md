@@ -2,7 +2,7 @@
 
 Open a saved event in MagnifiCal on Mac, iPhone or iPad and choose **Invite guests**. Choose one occurrence of a repeating event. The invitation covers that occurrence only. Imported events remain under the control of their original organizer.
 
-Enter the organizer address in **From** and the guests’ email addresses in **To**, separated by commas. Everyone sees the guest list. You can change the email subject, location and message. The event title and time come from the saved event. Calendar notes and attachments stay private.
+Enter the organizer address in **From** and the guests’ email addresses in **To**, separated by commas. Use plain email addresses in ASCII, without display names. Every recipient sees the addresses in that message. You can change the email subject, location and message. The event title and time come from the saved event. Calendar notes and attachments stay private.
 
 Choose **Review** and check the organizer, guests, date, time zone and message.
 
@@ -18,18 +18,39 @@ Use an SMTP submission server that authorizes the organizer address, supports im
 
 If the server rejects a recipient, the app stops before submitting the body. A final acceptance only confirms that the server accepted the message for processing. If a connection is lost after submission starts, check with your mail service before retrying. MagnifiCal never automatically resends invitations.
 
-## Updates and cancellations
+## Update the meeting or remove guests
 
-Reopen the same local event or occurrence on the sending device. Keep the same organizer, review the recipients and use a higher **Revision**. Choose **Cancellation** to cancel the invitation. Send a cancellation to guests removed from the meeting. Editing or deleting an event by itself sends no email.
+Reopen the same saved event or occurrence. Use the same organizer address and a higher **Revision** for each change. Editing or deleting the event by itself sends no email. Send any cancellations before deleting the original event.
 
-MagnifiCal stores the last sender, guest list, revision and submission status locally. It does not synchronize this delivery history. If you exported a file or changed devices, set the revision yourself. Keep track of your guest list and send any necessary cancellation before deleting the original event.
+- **Update** sends a revised invitation to everyone still invited. You can include new guests. To drop an existing guest, send a removal first.
+- **Remove guests** sends a cancellation only to the selected guests. Select them from the previous guest list, or enter only their addresses if there is no list. The meeting continues for the other guests. When only one known guest remains, use **Cancel meeting**.
+- **Cancel meeting** sends a cancellation to everyone still invited. Check the addresses before confirming.
 
-The calendar uses a stable UID and SEQUENCE, UTC for timed events and an exclusive end date for all-day events. See [iCalendar](https://www.rfc-editor.org/rfc/rfc5545), [iTIP](https://www.rfc-editor.org/rfc/rfc5546), [iMIP](https://www.rfc-editor.org/rfc/rfc6047) and [submission over TLS](https://www.rfc-editor.org/rfc/rfc8314). A recipient’s mail and calendar settings determine whether the request displays an RSVP prompt or requires manual import. MagnifiCal does not read RSVP email or automatically place events on other people’s calendars.
+MagnifiCal remembers the most recent organizer, guest list, revision and submission status on the sending device. Once the server confirms a removal, the next update uses the remaining guests. An unconfirmed removal preserves the previous list and reserves the revision. Check delivery before trying again.
+
+Delivery history stays on that device. Exporting files does not change it. When using files or switching devices, keep your own record of the organizer, active guests and last revision. Enter the next revision and the appropriate recipients yourself. If a device has an older submission record, its checks use that local list. For consistency, finish changes on the original sending device using the same delivery method.
+
+## Calendar and mail compatibility
+
+A meeting keeps its UID across revisions. The calendar part and the exported file use the same bytes. Timed events use UTC instants. If an offset changes during the meeting, the preview and plain-text message show the offset at each end. All-day events use dates with an exclusive end date. [iCalendar content lines](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.1) fold at up to 75 UTF-8 bytes.
+
+The email contains plain text and an inline [iMIP calendar part](https://www.rfc-editor.org/rfc/rfc6047.html#section-2.4) with a matching method. An invitation or update requests an RSVP. Both kinds of cancellation use the CANCEL method. [Guest removal](https://www.rfc-editor.org/rfc/rfc5546.html#section-3.2.5) names only the removed attendees and omits STATUS. A full cancellation includes STATUS:CANCELLED. [Replies](https://www.rfc-editor.org/rfc/rfc5546.html#section-3.2.3) go to the organizer. MagnifiCal does not read or authenticate incoming replies.
+
+[Submission over TLS](https://www.rfc-editor.org/rfc/rfc8314) protects the connection to the sending server. MagnifiCal does not sign or encrypt the message with [S/MIME](https://www.rfc-editor.org/rfc/rfc6047.html#section-3). The receiving mail service and client decide whether to show RSVP controls or add an event automatically. Opening a saved file can behave differently from receiving an invitation by email.
 
 ## Verification
 
-Run the isolated tests from the source root.
+From the directory containing MagnifiCalKit, run the isolated Swift tests. The optional fixture directory contains only synthetic messages and addresses.
 
-    swift test --package-path MagnifiCalKit --filter Invitation
+    fixtures=$(mktemp -d)
+    MGC_INVITATION_FIXTURE_DIR="$fixtures" swift test --package-path MagnifiCalKit -j 2 --filter Invitation
+    uv run --offline --no-project --with icalendar==7.3.3 python MagnifiCalKit/scripts/tests/check_invitations.py "$fixtures"
 
-The tests cover message formatting, calendar import, a simulated mail exchange and receipt recovery. They do not contact a mail service. Before relying on a particular mail client, verify initial requests, updates, cancellations, guest privacy and time zone handling with authorized test accounts.
+The independent offline check requires a cached copy of the Python icalendar package and its dependencies. You can also run the script with Python in an environment that already has icalendar 7.3.3 installed. It decodes eight paired email and calendar exports, then models accepted, tentative and declined replies to each timed and all-day request and update. Neither check submits email. These fixtures do not demonstrate delivery or client behavior.
+
+With authorized test accounts on signed builds, check [Apple Calendar](https://support.apple.com/guide/calendar/send-and-receive-invitations-to-events-icl1016/27.0/mac/27), [Google Calendar](https://support.google.com/calendar/answer/13159188?hl=en) and [Outlook](https://support.microsoft.com/en-us/outlook/rsvp-instantly-in-outlook-on-the-web) separately.
+
+1. Confirm a two-guest invitation, including a custom message, arrives with RSVP controls. Record sender-trust settings and check each response reaches the organizer.
+2. Check a timed event across a daylight-saving transition from two time zones and a two-day all-day event. Verify the rescheduled meeting replaces the original without a duplicate.
+3. Remove one guest. Confirm only that guest receives a cancellation and the second guest still has the meeting. Cancel the meeting and verify the remaining guest receives the cancellation.
+4. Test lost submission confirmation and reopening on a different device. Verify the warning and revision behavior before attempting a resend.

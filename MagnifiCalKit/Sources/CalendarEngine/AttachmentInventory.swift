@@ -36,6 +36,14 @@ public extension CalendarEngine {
     /// Every known attachment + every reference to it, across ALL calendars. Orphans (blob
     /// present, zero references) and ghosts (token present, blob still syncing) both appear.
     func attachmentInventory() -> [AttachmentInventoryRow] {
+        completeAttachmentInventory() ?? []
+    }
+
+    /// An incomplete scan cannot establish that a file is unreferenced.
+    func completeAttachmentInventory() -> [AttachmentInventoryRow]? {
+        guard syncMonitor.storageIssue == nil else { return nil }
+        let calendars = registry.all
+        guard calendars.contains(where: { $0.id == registry.activeId }) else { return nil }
         // prefix id → (token display name, refs)
         var refsByPrefix: [String: (name: String, refs: [AttachmentRef])] = [:]
         func note(_ text: String?, label: String, key: String, target: AttachmentRefTarget,
@@ -75,13 +83,22 @@ public extension CalendarEngine {
             }
         }
 
-        for metaCal in registry.all {
+        for metaCal in calendars {
             if metaCal.id == registry.activeId {
                 scanState(events: items.events, bands: items.bands, deadlines: items.deadlines,
                           rich: items.richById, dailyNotes: items.dailyNotes, calendar: nil)
-            } else if let data = try? Data(
-                contentsOf: calendarDir(metaCal.id).appendingPathComponent("data.json")
-            ), let st = try? JSONDecoder().decode(PersistedState.self, from: data) {
+            } else {
+                let file = calendarDir(metaCal.id).appendingPathComponent("data.json")
+                let st: PersistedState
+                do {
+                    st = try JSONDecoder().decode(PersistedState.self, from: Data(contentsOf: file))
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                    // An unopened remote calendar may have no local directory yet.
+                    guard !FileManager.default.fileExists(atPath: calendarDir(metaCal.id).path) else { return nil }
+                    continue
+                } catch {
+                    return nil
+                }
                 scanState(events: st.events, bands: st.bands, deadlines: st.deadlines,
                           rich: st.rich ?? [:], dailyNotes: st.dailyNotes ?? [:],
                           calendar: metaCal.name)

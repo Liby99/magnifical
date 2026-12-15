@@ -135,6 +135,7 @@ public extension CalendarEngine {
     /// without connectivity. Reject stale forms, including after a remote delete.
     @discardableResult
     func saveEntry(_ draft: CalendarEntryDraft, original: CalendarEntryDraft) throws -> String {
+        if let issue = syncMonitor.storageIssue, issue == .unreadable { throw DraftError.invalid(issue.message) }
         guard draft.calendarID == activeCalendarId else { throw DraftError.calendarChanged }
         guard draft.id == original.id, draft.source == original.source else { throw DraftError.changed }
         if let source = original.source {
@@ -187,6 +188,7 @@ public extension CalendarEngine {
 
     /// Text stays in the editor until Save. A stale note never overwrites another device’s work.
     func saveScopeNote(key: String, calendarID: String, original: String, text: String) throws {
+        if let issue = syncMonitor.storageIssue, issue == .unreadable { throw DraftError.invalid(issue.message) }
         guard activeCalendarId == calendarID else { throw DraftError.calendarChanged }
         guard dailyNote(key) == original else { throw DraftError.changed }
         guard original != text else { return }

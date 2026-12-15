@@ -240,4 +240,186 @@ final class ExternalMirrorTests: XCTestCase {
         XCTAssertEqual(rows.bands.map(\.year), [2026, 2027])
         XCTAssertEqual(rows.bands.map(\.endDay), [31, 2])
     }
+
+    func testDamagedDisplayFileClearsItsWarningOnlyAfterValidRedelivery() throws {
+        let folder = calendarKitBaseDir().appendingPathComponent("Received")
+        var source = store("Mac")
+        let record = try XCTUnwrap(source.publish(snapshot([sample("flight", 10)])))
+        var first = ExternalMirrorStore(folder: folder)
+        XCTAssertTrue(first.receive(record))
+        let file = folder.appendingPathComponent(record.name + ".json")
+        try Data("truncated".utf8).write(to: file, options: .atomic)
+        var reopened = ExternalMirrorStore(folder: folder)
+        XCTAssertTrue(reopened.storageIssue)
+        XCTAssertTrue(reopened.records.isEmpty)
+        XCTAssertTrue(reopened.receive(record))
+        XCTAssertFalse(reopened.storageIssue)
+        XCTAssertEqual(ExternalMirrorStore(folder: folder).records, [record])
+    }
+
+    func testMissingDisplayAssetCannotAdvanceSuccessfulFetchDate() throws {
+        let suite = "test.MagnifiCal." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = SyncMonitor(cloudEnabled: true, defaults: defaults)
+        monitor.activate("main")
+        monitor.account = .connected("account")
+        monitor.finish(.calendar, .download, succeeded: true, at: start)
+        monitor.externalStoreError = true
+        monitor.finish(.calendar, .download, succeeded: true, at: date(3))
+        XCTAssertEqual(monitor.lastSyncedAt, start)
+        monitor.externalStoreError = false
+        monitor.finish(.calendar, .download, succeeded: true, at: date(4))
+        XCTAssertEqual(monitor.lastSyncedAt, date(4))
+    }
+
+    func testOnlyMissingSourceIsFetchedAfterRestartWithoutProviderCredentials() async throws {
+        let zone = CKRecordZone.ID(zoneName: "main", ownerName: CKCurrentUserDefaultName)
+        var source = store("Mac")
+        let old = try XCTUnwrap(source.publish(snapshot([sample("old", 10)])))
+        let new = try XCTUnwrap(source.publish(snapshot([sample("new", 12)], revision: 4)))
+        let id = CKRecord.ID(recordName: new.name, zoneID: zone)
+        let incomplete = CKRecord(recordType: ExternalMirrorAsset.type, recordID: id)
+        let asset = CKRecord(recordType: ExternalMirrorAsset.type, recordID: id)
+        try ExternalMirrorAsset.encode(new, into: asset, folder: calendarKitBaseDir())
+        var phone = store("phone")
+        XCTAssertTrue(phone.receive(old))
+        XCTAssertFalse(phone.receiveAsset(incomplete))
+        XCTAssertTrue(phone.storageIssue)
+        XCTAssertTrue(phone.canSaveCursor)
+        XCTAssertEqual(phone.records, [old])
+        let marker = calendarKitBaseDir().appendingPathComponent("phone/\(new.name).retry")
+        XCTAssertEqual(try Data(contentsOf: marker), Data())
+        var restarted = store("phone")
+        XCTAssertEqual(Set(restarted.downloads.keys), [new.name])
+        XCTAssertEqual(restarted.records, [old])
+        var requested: [CKRecord.ID] = []
+        await ExternalMirrorRecovery.fetch(restarted.downloads, in: zone, current: {
+            restarted.downloads[$0] == $1
+        }, load: { requestedID in
+            requested.append(requestedID)
+            return asset
+        }, receive: { record in
+            XCTAssertTrue(restarted.receiveAsset(record))
+        })
+        XCTAssertEqual(requested, [id])
+        XCTAssertTrue(restarted.downloads.isEmpty)
+        XCTAssertTrue(restarted.pending.isEmpty)
+        XCTAssertFalse(restarted.storageIssue)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertEqual(store("phone").records, [new])
+    }
+
+    func testUnrelatedRefreshAndLateResponsesCannotResolveAnotherTicket() async throws {
+        let zone = CKRecordZone.ID(zoneName: "main", ownerName: CKCurrentUserDefaultName)
+        let other = CKRecordZone.ID(zoneName: "second", ownerName: CKCurrentUserDefaultName)
+        var source = store("source")
+        let value = try XCTUnwrap(source.publish(snapshot([sample("kept", 25)])))
+        let name = value.name
+        var phone = store("receiver")
+        XCTAssertTrue(phone.receive(value))
+        phone.requireDownload(name)
+        let unrelated = ExternalMirrorRecord.prefix + Snapshot.opaqueID("another")
+        phone.requireDownload(unrelated)
+        XCTAssertFalse(phone.receiveDeletion(unrelated))
+        XCTAssertTrue(phone.storageIssue)
+        let ticket = try XCTUnwrap(phone.downloads[name])
+        var delivered = false
+        await ExternalMirrorRecovery.fetch(phone.downloads, in: zone, current: {
+            phone.downloads[$0] == $1
+        }, load: { _ in
+            CKRecord(recordType: ExternalMirrorAsset.type, recordID: CKRecord.ID(recordName: name, zoneID: other))
+        }, receive: { _ in delivered = true })
+        XCTAssertFalse(delivered)
+        await ExternalMirrorRecovery.fetch(phone.downloads, in: zone, current: {
+            phone.downloads[$0] == $1
+        }, load: { id in
+            phone.requireDownload(name)
+            return CKRecord(recordType: ExternalMirrorAsset.type, recordID: id)
+        }, receive: { _ in delivered = true })
+        XCTAssertFalse(delivered)
+        XCTAssertNotEqual(phone.downloads[name], ticket)
+        await ExternalMirrorRecovery.fetch(phone.downloads, in: zone, current: { _, _ in true }, load: { _ in
+            throw URLError(.notConnectedToInternet)
+        }, receive: { _ in delivered = true })
+        XCTAssertFalse(delivered)
+        XCTAssertTrue(phone.storageIssue)
+        XCTAssertEqual(phone.records, [value])
+        XCTAssertTrue(phone.receiveDeletion(name))
+        XCTAssertFalse(phone.storageIssue)
+        XCTAssertTrue(store("receiver").downloads.isEmpty)
+        XCTAssertNil(store("receiver").record(name)?.snapshot)
+        XCTAssertTrue(phone.pending.isEmpty)
+    }
+
+    func testRetryMarkerWriteFailureBlocksCursorUntilRecordIsRecovered() throws {
+        let base = calendarKitBaseDir()
+        var receiver = store("locked")
+        let folder = base.appendingPathComponent("locked")
+        try Data().write(to: folder)
+        var source = store("source")
+        let value = try XCTUnwrap(source.publish(snapshot([sample("kept", 25)])))
+        XCTAssertFalse(receiver.receive(value))
+        XCTAssertTrue(receiver.storageIssue)
+        XCTAssertFalse(receiver.canSaveCursor)
+        try FileManager.default.removeItem(at: folder)
+        XCTAssertTrue(receiver.receive(value))
+        XCTAssertTrue(receiver.canSaveCursor)
+        XCTAssertTrue(receiver.downloads.isEmpty)
+        XCTAssertFalse(receiver.storageIssue)
+        XCTAssertEqual(store("locked").records, [value])
+    }
+
+    func testInvalidMarkerNamesCannotLeaveTheDisplayFolder() {
+        var receiver = store("phone")
+        for key in ["../accidental", "", "display-../outside", "display-\(id)/more", "other-\(id)"] {
+            receiver.requireDownload(key)
+        }
+        XCTAssertTrue(receiver.downloads.isEmpty)
+        XCTAssertFalse(receiver.storageIssue)
+    }
+
+    func testUnavailableFolderRetainsIncomingWorkUntilStorageCanBeRead() throws {
+        let fm = FileManager.default
+        let base = calendarKitBaseDir()
+        let folder = base.appendingPathComponent("blocked")
+        let hidden = base.appendingPathComponent("previous")
+        var source = store("source")
+        var visible = store("blocked")
+        let old = try XCTUnwrap(source.publish(snapshot([sample("old", 11)])))
+        XCTAssertTrue(visible.receive(old))
+        try fm.moveItem(at: folder, to: hidden)
+        try Data().write(to: folder)
+        var reopened = store("blocked")
+        XCTAssertTrue(reopened.listingFailed)
+        XCTAssertFalse(reopened.canSaveCursor)
+        let unavailable = ExternalMirrorRecord.prefix + Snapshot.opaqueID("still missing")
+        reopened.requireDownload(unavailable)
+        XCTAssertFalse(reopened.receiveDeletion(old.name))
+        XCTAssertFalse(reopened.retryLocalStorage())
+        try fm.removeItem(at: folder)
+        try fm.moveItem(at: hidden, to: folder)
+        XCTAssertTrue(reopened.retryLocalStorage())
+        XCTAssertTrue(reopened.canSaveCursor)
+        XCTAssertEqual(Set(reopened.downloads.keys), [unavailable])
+        let restarted = store("blocked")
+        XCTAssertEqual(Set(restarted.downloads.keys), [unavailable])
+        XCTAssertNil(try XCTUnwrap(restarted.record(old.name)).snapshot)
+    }
+
+    func testConflictDoesNotPermanentlyBlockValidOriginalRevision() throws {
+        var source = store("source")
+        let old = try XCTUnwrap(source.publish(snapshot([sample("old", 12)])))
+        var phone = store("phone")
+        XCTAssertTrue(phone.receive(old))
+        let wrong = Snapshot(provider: .google, accountID: Snapshot.opaqueID("another account"),
+                             calendarID: id, title: "Other", receivedAt: date(4), from: date(0),
+                             to: date(366), events: [])
+        var other = store("other")
+        XCTAssertFalse(try phone.receive(XCTUnwrap(other.publish(wrong))))
+        XCTAssertTrue(phone.storageIssue)
+        XCTAssertFalse(phone.receive(old))
+        XCTAssertFalse(phone.storageIssue)
+        XCTAssertEqual(phone.records, [old])
+    }
 }

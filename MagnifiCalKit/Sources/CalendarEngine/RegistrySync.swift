@@ -20,6 +20,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     private var starting = false
     private let progress = CloudSyncProgress(.registry)
     private var journal: RegistryJournal
+    private var inbox = RegistryInbox()
     private var knownRecords: [String: CKRecord] = [:]
     private let stateURL: URL
     private let recordCacheURL: URL
@@ -95,6 +96,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
 
     func stop() {
         engine?.syncMonitor.setRunning(.registry, false)
+        engine?.syncMonitor.listDownloadBlocked = false
         engine = nil
         syncEngine = nil
     }
@@ -110,6 +112,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
             return
         }
         guard let engine else { return }
+        inbox.apply(to: engine)
         progress.refresh(syncEngine, zone: zoneID, monitor: engine.syncMonitor, readOnly: readOnly) { [weak self] in
             self?.syncEngine === syncEngine
         }
@@ -138,6 +141,10 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     }
 
     private func enqueue(_ id: String) {
+        if journal.outstanding[id] != nil {
+            inbox.discard(id)
+            engine?.syncMonitor.listDownloadBlocked = !inbox.isEmpty
+        }
         engine?.syncMonitor.registryPending = journal.outstanding.count
         engine?.syncMonitor.registryStorageError = journal.writeFailed
         if journal.writeFailed { cloudLog.error("Unable to persist pending calendar list operations") }
@@ -193,7 +200,8 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         guard self.syncEngine === syncEngine, let monitor = engine?.syncMonitor else { return }
         progress.observe(event, zone: zoneID, monitor: monitor)
         switch event {
-        case let .stateUpdate(e): saveState(e.stateSerialization)
+        case let .stateUpdate(e):
+            if inbox.isEmpty { saveState(e.stateSerialization) }
         case let .accountChange(e): handleAccountChange(e)
         case let .fetchedRecordZoneChanges(e):
             cloudLog
@@ -243,9 +251,9 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
             knownRecords[id] = nil
         }
         saveRecordCache()
-        if !upserts.isEmpty || !deletes.isEmpty {
-            engine?.applyRemoteCalendars(upserts: upserts, deletes: deletes)
-        }
+        guard let engine else { return }
+        inbox.receive(upserts: upserts, deletes: deletes)
+        inbox.apply(to: engine)
     }
 
     private func handleSent(_ e: CKSyncEngine.Event.SentRecordZoneChanges) {

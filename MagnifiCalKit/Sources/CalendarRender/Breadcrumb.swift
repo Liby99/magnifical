@@ -13,13 +13,29 @@ public struct Breadcrumb: View {
         engine.chrome
     }
 
+    #if os(iOS)
+        @ScaledMetric(relativeTo: .footnote) private var textSize: CGFloat = 13
+        @Environment(\.dynamicTypeSize) private var dynamicType
+    #else
+        private let textSize: CGFloat = 13
+    #endif
+
     public init(engine: CalendarEngine) {
         self.engine = engine
     }
 
     public var body: some View {
         let atYear = chrome.level == 0
-        HStack(spacing: 5) {
+        // Let each touch target occupy the gap beside its label. Keep the trail's
+        // normal width so a docked iPad still has room for the entire date.
+        #if os(iOS)
+            let gap: CGFloat = dynamicType > .large ? 4 : 0
+            let inset: CGFloat = atYear && !dynamicType.isAccessibilitySize ? 18 : 12
+        #else
+            let gap: CGFloat = 5
+            let inset: CGFloat = 18
+        #endif
+        HStack(spacing: gap) {
             // At the yearly view the "Year" crumb is a native Menu (system dropdown) whose
             // label includes our own caret — so clicking the text OR the caret opens it.
             // Deeper in, it's a plain button that zooms back out to the year.
@@ -31,13 +47,17 @@ public struct Breadcrumb: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 } label: {
-                    yearLabel(atYear: true)
+                    yearLabel(atYear: true).breadcrumbTarget()
                 }
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                #if os(iOS)
+                    .accessibilityIdentifier("calendar.year")
+                    .accessibilityLabel(Text(verbatim: "Year \(chrome.year)"))
+                #endif
             } else {
-                Button { engine.zoomToYear() } label: { yearLabel(atYear: false) }
+                Button { engine.zoomToYear() } label: { yearLabel(atYear: false).breadcrumbTarget() }
                     .buttonStyle(.plain)
             }
             if chrome.level >= 1 {
@@ -67,15 +87,20 @@ public struct Breadcrumb: View {
                 }
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, inset)
     }
 
     private func yearLabel(atYear: Bool) -> some View {
-        HStack(spacing: 0) {
+        #if os(iOS)
+            let includeLabel = atYear && !dynamicType.isAccessibilitySize
+        #else
+            let includeLabel = atYear || !Layout.isCompactGutter
+        #endif
+        return HStack(spacing: 0) {
             // Phone (compact gutter): past the yearly view the level is implied by the trail
             // (2026 › July › …), and the bare number keeps the bottom capsule tight. Desktop
             // keeps "Year 2026" at every level.
-            crumb(atYear || !Layout.isCompactGutter ? "Year \(chrome.year)" : "\(chrome.year)",
+            crumb(includeLabel ? "Year \(chrome.year)" : "\(chrome.year)",
                   active: atYear).fixedSize()
             if atYear {
                 Image(systemName: "chevron.down")
@@ -88,19 +113,21 @@ public struct Breadcrumb: View {
 
     private var sep: some View {
         Text("›").font(.system(size: 12)).foregroundStyle(.tertiary)
-            .padding(.horizontal, 3) // a little more breathing room around the "›"
+        #if !os(iOS)
+            .padding(.horizontal, 3)
+        #endif
     }
 
     private func crumb(_ text: String, active: Bool) -> some View {
         Text(text)
-            .font(.system(size: 13, weight: active ? .semibold : .regular))
+            .font(.system(size: textSize, weight: active ? .semibold : .regular))
             .foregroundStyle(active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
     }
 
     /// A crumb that navigates when clicked (Month / Week). Kept clickable even when it's the active
     /// level — clicking then just re-settles that view.
     private func crumbButton(_ text: String, active: Bool, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { crumb(text, active: active) }
+        Button(action: action) { crumb(text, active: active).breadcrumbTarget() }
             .buttonStyle(.plain)
     }
 
@@ -109,5 +136,16 @@ public struct Breadcrumb: View {
             return "th"
         }
         switch n % 10 { case 1: return "st"; case 2: return "nd"; case 3: return "rd"; default: return "th" }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func breadcrumbTarget() -> some View {
+        #if os(iOS)
+            frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        #else
+            self
+        #endif
     }
 }

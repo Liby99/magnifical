@@ -16,11 +16,20 @@ public struct InvitationOccurrence: Equatable, Sendable {
         let timeZone = allDay ? TimeZone.gmt : TimeZone(identifier: DeadlineTZ.iana(zone)) ?? .gmt
         let style = Date.FormatStyle(date: .abbreviated, time: allDay ? .omitted : .shortened,
                                      calendar: Calendar(identifier: .gregorian), timeZone: timeZone)
-        var text = start.formatted(style)
+        let offsetChanges = !allDay && end
+            .map { timeZone.secondsFromGMT(for: $0) != timeZone.secondsFromGMT(for: start) } == true
+        func label(_ date: Date) -> String {
+            let text = date.formatted(style)
+            guard offsetChanges else { return text }
+            let seconds = timeZone.secondsFromGMT(for: date)
+            return text + String(format: " (UTC%@%02d:%02d)", seconds < 0 ? "-" : "+", abs(seconds) / 3600,
+                                 abs(seconds) / 60 % 60)
+        }
+        var text = label(start)
         if let end {
             let through = allDay ? end.addingTimeInterval(-86400) : end
             if through > start {
-                text += " – " + through.formatted(style)
+                text += " – " + label(through)
             }
         }
         return text + (allDay ? " · All day" : " · " + timeZone.identifier)
@@ -64,7 +73,7 @@ public extension CalendarEngine {
 
 public enum InvitationError: LocalizedError, Equatable {
     case sender, recipients, subject, invalidText, invalidDate, invalidSettings, changed, storage
-    case keychain
+    case keychain, organizerChanged, removeGuests, cancelGuests, updateGuests, revision
     case connection, unsupportedAuth, login, declined, uncertain, disabled
 
     public var errorDescription: String? {
@@ -77,6 +86,11 @@ public enum InvitationError: LocalizedError, Equatable {
         case .invalidSettings: "Enter your outgoing server, port, username and password."
         case .changed: "The event or account has changed. Reopen this invitation before sending."
         case .storage: "Couldn’t save this invitation’s delivery state. Check device storage."
+        case .organizerChanged: "Use the same organizer address as the original invitation."
+        case .removeGuests: "Enter only the guests to remove. To cancel for everyone, choose Cancel meeting."
+        case .cancelGuests: "Cancel the meeting for the complete guest list. To remove a few guests, choose Remove guests."
+        case .updateGuests: "To remove guests, send them a removal first. Include everyone still invited in an update."
+        case .revision: "Choose a higher revision for an update or cancellation."
         case .keychain: "Couldn’t access the device Keychain. Enter the account without saving, or try again after unlocking."
         case .connection: "Couldn’t connect to the mail server using implicit TLS. Check the host and port."
         case .unsupportedAuth: "Use a mail server offering password authentication over implicit TLS."
@@ -90,6 +104,8 @@ public enum InvitationError: LocalizedError, Equatable {
 
 public struct InvitationMessage: Equatable, Sendable {
     public enum Method: String, Sendable { case request = "REQUEST", cancel = "CANCEL" }
+    public enum CancellationScope: Sendable { case entireMeeting, selectedGuests }
+    public let removesGuests: Bool
     public let sender: String
     public let recipients: [String]
     public let subject: String
@@ -102,16 +118,28 @@ public struct InvitationMessage: Equatable, Sendable {
 
     public init(occurrence: InvitationOccurrence, sender: String, guests: String,
                 subject: String, body: String, location: String = "", method: Method = .request,
-                sequence: Int = 0, now: Date = Date()) throws {
+                sequence: Int = 0, scope: CancellationScope = .entireMeeting, now: Date = Date()) throws {
         let from = sender.trimmingCharacters(in: .whitespaces)
         guard InvitationFormat.mailbox(from) else { throw InvitationError.sender }
         let addresses = try InvitationFormat.guests(guests, sender: from)
         let cleanSubject = subject.trimmingCharacters(in: .whitespaces)
-        guard !cleanSubject.isEmpty, !cleanSubject.contains(where: \.isNewline),
-              !cleanSubject.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-        else { throw InvitationError.subject }
-        guard (0 ... Int(Int32.max)).contains(sequence), occurrence.end.map({ $0 > occurrence.start }) ?? true
+        guard InvitationFormat.singleLine(cleanSubject) else { throw InvitationError.subject }
+        guard InvitationFormat.singleLine(occurrence.uid) else { throw InvitationError.invalidText }
+        guard sequence >= (method == .cancel ? 1 : 0), sequence <= Int(Int32.max) else {
+            throw InvitationError.revision
+        }
+        guard method == .cancel || scope == .entireMeeting else { throw InvitationError.removeGuests }
+        guard occurrence.start.timeIntervalSinceReferenceDate.isFinite, now.timeIntervalSinceReferenceDate.isFinite,
+              occurrence.end.map({ $0.timeIntervalSinceReferenceDate.isFinite && $0 > occurrence.start }) ?? true
         else { throw InvitationError.invalidDate }
+        if occurrence.allDay {
+            let utc = CalendarEntryDraft.calendar
+            guard let end = occurrence.end, utc.startOfDay(for: occurrence.start) == occurrence.start,
+                  utc.startOfDay(for: end) == end else { throw InvitationError.invalidDate }
+        } else if TimeZone(identifier: DeadlineTZ.iana(occurrence.zone)) == nil {
+            throw InvitationError.invalidDate
+        }
+        removesGuests = scope == .selectedGuests
         eventUID = occurrence.uid
         self.sender = from
         self.recipients = addresses
@@ -120,12 +148,13 @@ public struct InvitationMessage: Equatable, Sendable {
         self.subject = cleanSubject
         let crlf = "\r\n"
         let title = try InvitationFormat.escape(occurrence.title)
+        let uid = try InvitationFormat.escape(occurrence.uid)
         var lines = ["BEGIN:VCALENDAR", "PRODID:-//MagnifiCal//Calendar Invitations//EN",
                      "VERSION:2.0", "CALSCALE:GREGORIAN", "METHOD:" + method.rawValue,
-                     "BEGIN:VEVENT", "UID:" + occurrence.uid, "DTSTAMP:" + InvitationFormat.timestamp(now),
-                     "SEQUENCE:\(sequence)", "ORGANIZER:mailto:" + from]
+                     "BEGIN:VEVENT", "UID:" + uid, "DTSTAMP:" + InvitationFormat.timestamp(now),
+                     "SEQUENCE:\(sequence)", "ORGANIZER:" + InvitationFormat.mailto(from)]
         let attendee = method == .cancel ? "ATTENDEE" : "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE"
-        lines += addresses.map { attendee + ":mailto:" + $0 }
+        lines += addresses.map { attendee + ":" + InvitationFormat.mailto($0) }
         func value(_ date: Date) -> String {
             occurrence.allDay ? ";VALUE=DATE:" + InvitationFormat.date(date) : ":" + InvitationFormat.timestamp(date)
         }
@@ -140,13 +169,23 @@ public struct InvitationMessage: Equatable, Sendable {
         if !body.isEmpty {
             try lines.append("DESCRIPTION:" + (InvitationFormat.escape(body)))
         }
-        lines += [method == .cancel ? "STATUS:CANCELLED" : "STATUS:CONFIRMED", "END:VEVENT", "END:VCALENDAR"]
+        // RFC 5546 §3.2.5 requires CANCELLED only for the meeting itself.
+        // A targeted removal must omit STATUS and name just the removed guests.
+        if !removesGuests {
+            lines.append(method == .cancel ? "STATUS:CANCELLED" : "STATUS:CONFIRMED")
+        }
+        lines += ["END:VEVENT", "END:VCALENDAR"]
         let ics = lines.map(InvitationFormat.fold).joined(separator: crlf) + crlf
         calendar = ics
-        let prefix = method == .cancel ? "Cancelled" : sequence == 0 ? "Invitation" : "Updated invitation"
-        let text = (["\(prefix) · " + occurrence.title, occurrence.when, location, body]
-            .filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n")
-            .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let prefix: String = if removesGuests {
+            "Your invitation was withdrawn"
+        } else if method == .cancel {
+            "Meeting cancelled"
+        } else {
+            sequence == 0 ? "Invitation" : "Updated invitation"
+        }
+        let parts = [prefix + " · " + occurrence.title, occurrence.when, location, body]
+        let text = InvitationFormat.normalized(parts.filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n")
             .replacingOccurrences(of: "\n", with: crlf)
         self.text = text
         let boundary = "MagnifiCal-" + UUID().uuidString
@@ -161,7 +200,7 @@ public struct InvitationMessage: Equatable, Sendable {
             "--" + boundary, "Content-Type: text/plain; charset=UTF-8",
             "Content-Transfer-Encoding: base64", "", InvitationFormat.base64(text),
             "--" + boundary, "Content-Type: text/calendar; charset=UTF-8; method=" + method.rawValue + ";",
-            " name=\"invite.ics\"", "Content-Disposition: inline; filename=\"invite.ics\"",
+            " component=VEVENT; name=\"invite.ics\"", "Content-Disposition: inline; filename=\"invite.ics\"",
             "Content-Transfer-Encoding: base64", "", InvitationFormat.base64(ics),
             "--" + boundary + "--", "",
         ]
@@ -170,6 +209,20 @@ public struct InvitationMessage: Equatable, Sendable {
 }
 
 enum InvitationFormat {
+    static func singleLine(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy {
+            $0.properties.generalCategory != .control && !$0.properties.isBidiControl &&
+                !CharacterSet.newlines.contains($0)
+        }
+    }
+
+    /// RFC 6068 reserves several characters that are legal in the local part
+    /// of a bare mailbox. Encode those in calendar URIs only, never in headers.
+    static func mailto(_ mailbox: String) -> String {
+        let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~!$'()*+@"))
+        return "mailto:" + (mailbox.addingPercentEncoding(withAllowedCharacters: safe) ?? mailbox)
+    }
+
     static func mailbox(_ address: String) -> Bool {
         guard address.utf8.count <= 254 else { return false }
         let parts = address.split(separator: "@", omittingEmptySubsequences: false)
@@ -178,7 +231,7 @@ enum InvitationFormat {
         func alphanumeric(_ c: Character) -> Bool {
             c.isASCII && (c.isLetter || c.isNumber)
         }
-        guard parts[0].allSatisfy({ alphanumeric($0) || "._+-'".contains($0) }) else { return false }
+        guard parts[0].allSatisfy({ alphanumeric($0) || ".!#$%&'*+-/=?^_`{|}~".contains($0) }) else { return false }
         let labels = parts[1].split(separator: ".", omittingEmptySubsequences: false)
         return labels.count >= 2 && labels.allSatisfy {
             (1 ... 63).contains($0.count) && $0.first != "-" && $0.last != "-"
@@ -202,10 +255,19 @@ enum InvitationFormat {
         return result
     }
 
+    static func normalized(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{85}", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
+    }
+
     static func escape(_ text: String) throws -> String {
-        let normal = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        guard normal.unicodeScalars.allSatisfy({ $0 == "\n" || $0 == "\t" || $0.value >= 32 && $0.value != 127 })
-        else { throw InvitationError.invalidText }
+        let normal = normalized(text)
+        guard normal.unicodeScalars.allSatisfy({
+            $0 == "\n" || $0 == "\t" || $0.properties.generalCategory != .control
+        }) else { throw InvitationError.invalidText }
         return normal.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: ",", with: "\\,").replacingOccurrences(of: ";", with: "\\;")
             .replacingOccurrences(of: "\n", with: "\\n")

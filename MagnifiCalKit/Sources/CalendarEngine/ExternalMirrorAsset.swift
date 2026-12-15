@@ -36,3 +36,35 @@ enum ExternalMirrorAsset {
         return value
     }
 }
+
+extension ExternalMirrorStore {
+    /// A successful CKSyncEngine page can still contain an unusable asset.
+    /// Keep the last verified rows and retry this record independently of the page cursor.
+    @discardableResult
+    mutating func receiveAsset(_ record: CKRecord) -> Bool {
+        guard let value = ExternalMirrorAsset.decode(record) else {
+            requireDownload(record.recordID.recordName)
+            return false
+        }
+        return receive(value)
+    }
+}
+
+/// Fetch only the missing sources. A full refresh, removal or account switch
+/// during the await invalidates the corresponding ticket.
+@MainActor
+enum ExternalMirrorRecovery {
+    static func fetch(_ tickets: [String: UUID], in zone: CKRecordZone.ID,
+                      current: (String, UUID) -> Bool,
+                      load: (CKRecord.ID) async throws -> CKRecord,
+                      receive: (CKRecord) -> Void) async {
+        for (name, ticket) in tickets.sorted(by: { $0.key < $1.key }) {
+            guard !Task.isCancelled else { return }
+            guard ExternalMirrorRecord.validName(name), current(name, ticket) else { continue }
+            let id = CKRecord.ID(recordName: name, zoneID: zone)
+            guard let record = try? await load(id), !Task.isCancelled, record.recordID == id,
+                  current(name, ticket) else { continue }
+            receive(record)
+        }
+    }
+}

@@ -44,3 +44,35 @@ struct RegistryJournal {
         }
     }
 }
+
+/// Keep fetched list entries until their local write succeeds. The sync engine
+/// must not persist a new download cursor while an incoming change is waiting.
+struct RegistryInbox {
+    private var upserts: [CalendarMeta] = []
+    private var deletes: Set<String> = []
+
+    var isEmpty: Bool { upserts.isEmpty && deletes.isEmpty }
+
+    mutating func discard(_ id: String) {
+        upserts.removeAll { $0.id == id }
+        deletes.remove(id)
+    }
+
+    mutating func receive(upserts incoming: [CalendarMeta], deletes removals: [String]) {
+        for row in incoming {
+            discard(row.id)
+            upserts.append(row)
+        }
+        for id in removals {
+            discard(id)
+            deletes.insert(id)
+        }
+    }
+
+    @MainActor mutating func apply(to engine: CalendarEngine) {
+        if !isEmpty, engine.applyRemoteCalendars(upserts: upserts, deletes: deletes.sorted()) {
+            self = RegistryInbox()
+        }
+        engine.syncMonitor.listDownloadBlocked = !isEmpty
+    }
+}

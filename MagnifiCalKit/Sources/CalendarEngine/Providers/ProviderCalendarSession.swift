@@ -5,7 +5,7 @@ public extension CalendarEngine {
     /// Call when the active calendar or account changes, on foregrounding and on
     /// explicit refresh. Reading stored grants never launches a browser.
     func refreshProviderCalendars() {
-        guard !Self.isDemoMode, ProcessInfo.processInfo.environment["CC_DEMO_DATADIR"] == nil else { return }
+        guard !CalendarTestSession.isolated else { return }
         providerCalendars.scheduleRefresh()
     }
 }
@@ -118,7 +118,7 @@ public final class ProviderCalendarSession {
 
     private var scope: String? {
         guard let engine, !engine.cloudReadOnly, let identity = engine.cloudAccountScope else { return nil }
-        if vault is ProviderKeychain, ProcessInfo.processInfo.environment["CC_DEMO_DATADIR"] != nil {
+        if vault is ProviderKeychain, CalendarTestSession.isolated {
             return nil
         }
         #if DEBUG
@@ -375,8 +375,8 @@ public final class ProviderCalendarSession {
                                                   selected: plan?.selectedYear, previous: known, include: include)
         let range = try ProviderYearRefresh.dates(years)
         let cached = windows[source.id]
-        let previous = plan == nil && removed == nil && cached?.snapshot == known ? cached?.window : nil
-        let window = try await client.fetch(source, in: range, previous: previous)
+        let previous = removed == nil && cached?.snapshot == known ? cached?.window : nil
+        let window = try await client.fetch(source, in: range, previous: previous, forceFull: plan != nil)
         try check(target)
         let confirmedID = try receipt?.confirmedID(in: window)
         let snapshot = await window.projection(provider: client.provider)
@@ -505,9 +505,18 @@ public final class ProviderCalendarSession {
                                  provider: account.provider, generation: session.generation)
     }
 
-    private func authorizeWrite(_ source: ProviderCalendar, for target: Session) throws {
+    private func authorizeWrite(_ source: ProviderCalendar, original: ProviderOccurrence?, for target: Session) throws {
         try check(target)
-        guard engine?.externalCalendarRemoved(at: source.id) == nil else { throw ProviderFailure.unavailable }
+        guard let engine,
+              engine.externalCalendarRemoved(at: source.id) == nil else { throw ProviderFailure.unavailable }
+        // The provider preflight can overlap an incoming copy from another
+        // device. A closing editor must not overwrite a changed or missing row.
+        guard let original else { return }
+        guard windows[source.id]?.window.events[original.sourceID] == original,
+              engine.externalSnapshots.first(where: { $0.id == source.id })?.events.contains(original.row) == true
+        else {
+            throw ProviderFailure.conflict
+        }
     }
 
     /// Never retry an unconfirmed mutation automatically. If a confirmed save is
@@ -519,12 +528,13 @@ public final class ProviderCalendarSession {
             let source = edit.calendar
             guard edit.generation == target.generation else { throw ProviderFailure.unavailable }
             _ = try self.edit(edit.draft, in: source)
+            try authorizeWrite(source, original: edit.draft.original, for: target)
             let client = try await client(source.accountID, for: target)
             let receipt: ProviderWriteReceipt
             do {
                 receipt = try await client.save(edit.draft, in: source, deleting: deleting) { [weak self] in
                     guard let self else { throw CancellationError() }
-                    try await self.authorizeWrite(source, for: target)
+                    try await self.authorizeWrite(source, original: edit.draft.original, for: target)
                 }
             } catch {
                 try check(target)

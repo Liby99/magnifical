@@ -76,7 +76,7 @@ extension CalendarEngine {
     /// replaces ONLY its own contribution (id prefix "gcal-<feedKey>-"); Apple-imported items and
     /// other feeds are untouched. Failures leave the previous contribution in place.
     public func importICSFeeds(urls: [String]) {
-        guard !Self.isDemoMode else { return } // recording sessions never touch personal data
+        guard !Self.isDemoMode, urls.isEmpty || !CalendarTestSession.isolated else { return }
         let request = UUID()
         icsFetchID = request
         icsFeedByKey.removeAll()

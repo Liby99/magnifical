@@ -144,6 +144,12 @@ struct MobileCalendars: View {
                 }
                 Section("iCloud") {
                     LabeledContent("Account", value: statusLabel)
+                    NavigationLink {
+                        CalendarComparisonView(engine: engine)
+                    } label: {
+                        Label("Compare devices", systemImage: "laptopcomputer.and.iphone")
+                    }
+                    .accessibilityIdentifier("compare-calendars")
                     if let message = engine.syncMonitor.syncIssue {
                         Label(message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.secondary)

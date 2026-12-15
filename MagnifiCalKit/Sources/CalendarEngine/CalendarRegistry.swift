@@ -24,39 +24,82 @@ struct CalendarRegistry {
 
     private let registryURL: URL
     private let defaults: UserDefaults
+    private(set) var isOpen = false
 
     init(defaults: UserDefaults = .standard) {
         registryURL = calendarKitBaseDir().appendingPathComponent("calendars.json")
         self.defaults = defaults
-        bootstrap()
+        open()
     }
 
     /// ── calendars.json ────────────────────────────────────────────────────────────────────────────
-    private func load() -> [CalendarMeta] {
-        guard let data = try? Data(contentsOf: registryURL),
-              let list = try? JSONDecoder().decode([CalendarMeta].self, from: data) else { return [] }
-        return list.sorted { $0.order < $1.order }
+    private static func validId(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 255 && id != "Registry"
+            && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0)
+                || (97...122).contains($0) || $0 == 45 || $0 == 95 }
     }
 
-    private func save(_ list: [CalendarMeta]) {
-        try? FileManager.default.createDirectory(at: calendarKitBaseDir(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(list) {
-            try? data.write(to: registryURL, options: .atomic)
+    private static func validate(_ list: [CalendarMeta]) throws {
+        guard !list.isEmpty, list.allSatisfy({ validId($0.id) }),
+              Set(list.map { $0.id.lowercased() }).count == list.count else {
+            throw CocoaError(.fileReadCorruptFile)
         }
     }
 
-    /// ── Bootstrap / one-time migration ──────────────────────────────────────────────────────────────
-    /// Guarantee at least one calendar ("Main") and a valid active id. Idempotent.
-    private func bootstrap() {
-        var list = load()
-        if list.isEmpty {
+    /// Read without bootstrapping. A maintenance task must never assume a missing list is empty.
+    static func readExisting(
+        at url: URL = calendarKitBaseDir().appendingPathComponent("calendars.json")
+    ) throws -> [CalendarMeta] {
+        let data = try Data(contentsOf: url)
+        let list = try JSONDecoder().decode([CalendarMeta].self, from: data)
+        try validate(list)
+        return list.sorted { $0.order < $1.order }
+    }
+
+    private func load() -> [CalendarMeta] {
+        guard isOpen else { return [] }
+        return (try? Self.readExisting(at: registryURL)) ?? []
+    }
+
+    private func save(_ list: [CalendarMeta]) throws {
+        try Self.validate(list)
+        try FileManager.default.createDirectory(at: calendarKitBaseDir(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(list).write(to: registryURL, options: .atomic)
+    }
+
+    /// Bootstrap only when there is no registry. Locked, truncated and incompatible
+    /// lists leave the selection, local documents and legacy store untouched.
+    mutating func open() {
+        guard !isOpen else { return }
+        do {
+            try bootstrap()
+            isOpen = true
+        } catch {
+            storeLog.error("Unable to open the calendar list.")
+        }
+    }
+
+    private func bootstrap() throws {
+        var list: [CalendarMeta]
+        do {
+            list = try Self.readExisting(at: registryURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            let root = calendarKitBaseDir().appendingPathComponent("calendars")
+            do {
+                let children = try FileManager.default.contentsOfDirectory(atPath: root.path)
+                guard !children.contains(where: { $0 != Self.mainId && !$0.hasPrefix(".") }) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                // First launch.
+            }
             // The default "Main" uses a FIXED id so every device's Main maps to the same iCloud zone and
             // reconciles (a per-device UUID would fork Main into disjoint zones). Calendars the user creates
             // later get UUID ids, minted once and propagated to other devices via the synced registry.
             let main = CalendarMeta(id: Self.mainId, name: "Main", createdAt: Date(), order: 0)
-            migrateLegacyStore(into: main.id)
+            try migrateLegacyStore(into: main.id)
             migrateLegacyAppleKeys(into: main.id)
-            save([main])
+            try save([main])
             defaults.set(main.id, forKey: PrefKeys.calActiveId)
             list = [main]
         }
@@ -75,7 +118,7 @@ struct CalendarRegistry {
             seen.insert(fixed.lowercased())
         }
         if changed {
-            save(healed)
+            try save(healed)
         }
     }
 
@@ -83,14 +126,14 @@ struct CalendarRegistry {
     /// The old iCloud sync state (syncState.bin / records.plist) is NOT carried over — it referenced the
     /// legacy single "Calendar" zone, whereas Main now syncs to its own zone; Main re-pushes its (migrated,
     /// intact) local data to the new zone on first sync. Delete the stale files so they don't linger.
-    private func migrateLegacyStore(into id: String) {
+    private func migrateLegacyStore(into id: String) throws {
         let base = calendarKitBaseDir()
         let dst = calendarDir(id)
         let fm = FileManager.default
-        try? fm.createDirectory(at: dst, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dst, withIntermediateDirectories: true)
         let legacyData = base.appendingPathComponent("data.json")
         if fm.fileExists(atPath: legacyData.path) {
-            try? fm.moveItem(at: legacyData, to: dst.appendingPathComponent("data.json"))
+            try fm.moveItem(at: legacyData, to: dst.appendingPathComponent("data.json"))
         }
         for stale in ["syncState.bin", "records.plist"] {
             try? fm.removeItem(at: base.appendingPathComponent(stale))
@@ -126,7 +169,8 @@ struct CalendarRegistry {
 
     /// The active calendar id (always valid after bootstrap).
     var activeId: String {
-        rawActiveId ?? load().first?.id ?? ""
+        if let id = rawActiveId, Self.validId(id) { return id }
+        return load().first?.id ?? Self.mainId
     }
 
     func setActive(_ id: String) {
@@ -155,44 +199,49 @@ struct CalendarRegistry {
     }
 
     /// ── Mutations ─────────────────────────────────────────────────────────────────────────────────
-    func create(name: String) -> CalendarMeta {
+    func create(name: String) -> CalendarMeta? {
         var list = load()
-        let order = (list.map(\.order).max() ?? -1) + 1
+        guard let last = list.map(\.order).max(), last < Int.max else { return nil }
         let m = CalendarMeta(id: newId(), name: uniqueName(name, in: list, excluding: ""),
-                             createdAt: Date(), order: order)
-        list.append(m); save(list)
+                             createdAt: Date(), order: last + 1)
+        list.append(m)
+        guard (try? save(list)) != nil else { return nil }
         return m
     }
 
-    func rename(_ id: String, to name: String) {
+    func rename(_ id: String, to name: String) -> Bool {
         var list = load()
-        if let i = list.firstIndex(where: { $0.id == id }) {
-            list[i].name = uniqueName(name, in: list, excluding: id); save(list)
-        }
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return false }
+        list[i].name = uniqueName(name, in: list, excluding: id)
+        return (try? save(list)) != nil
     }
 
-    /// Insert-or-update a calendar entry from a remote (synced) source — last-writer-wins on name/order.
-    /// Does NOT touch on-disk data (that syncs via the calendar's own zone when opened). A name that
-    /// collides with a DIFFERENT local calendar's is suffixed locally (display-side only — inbound
-    /// applies never enqueue an outbound write, so the cloud copy keeps its own name).
-    func upsertRemote(_ meta: CalendarMeta) {
+    /// Apply an incoming batch as one list write. Name collisions are resolved locally.
+    func upsertRemote(_ entries: [CalendarMeta]) -> Bool {
         var list = load()
-        var m = meta
-        m.name = uniqueName(meta.name, in: list, excluding: meta.id)
-        if let i = list.firstIndex(where: { $0.id == m.id }) {
-            list[i] = m
-        } else {
-            list.append(m)
+        guard !list.isEmpty else { return false }
+        for meta in entries {
+            var m = meta
+            m.name = uniqueName(meta.name, in: list, excluding: meta.id)
+            if let i = list.firstIndex(where: { $0.id == m.id }) {
+                list[i] = m
+            } else {
+                list.append(m)
+            }
         }
-        save(list)
+        return entries.isEmpty || (try? save(list)) != nil
     }
 
-    /// Remove a calendar from the registry AND delete its on-disk data. Caller must have switched away
-    /// first (never remove the active calendar's dir out from under a live engine).
-    func remove(_ id: String) {
-        save(load().filter { $0.id != id })
+    /// Only unlink data after the selection has moved and the list write succeeded.
+    @discardableResult
+    func remove(_ id: String, discardUnusedMain: Bool = false) -> Bool {
+        let list = load()
+        guard id != activeId, id != Self.mainId || discardUnusedMain,
+              list.contains(where: { $0.id == id }), list.count > 1,
+              (try? save(list.filter { $0.id != id })) != nil else { return false }
         try? FileManager.default.removeItem(at: calendarDir(id))
         setRecents(recentIds.filter { $0 != id })
+        return true
     }
 
     /// ── Recently opened (per device) ────────────────────────────────────────────────────────────────

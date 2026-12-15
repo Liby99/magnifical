@@ -36,22 +36,29 @@ extension ProviderClient {
     }
 
     func fetch(_ calendar: ProviderCalendar, in range: Range<Date>,
-               previous: ProviderWindow? = nil) async throws -> ProviderWindow {
-        let compatible = previous?.calendar.id == calendar.id && previous?.range == range &&
-            previous?.calendar.isDefault == calendar.isDefault
-        if compatible, let previous, previous.cursor != nil {
+               previous: ProviderWindow? = nil, forceFull: Bool = false) async throws -> ProviderWindow {
+        let baseline = previous?.calendar.id == calendar.id ? previous : nil
+        let compatible = baseline?.range == range && baseline?.calendar.isDefault == calendar.isDefault
+        if !forceFull, compatible, let baseline, baseline.cursor != nil, provider == .google || calendar.isDefault {
             do {
-                return try await load(calendar, range, since: previous)
+                return try await load(calendar, range, baseline: baseline, incremental: true)
             } catch ProviderFailure.gone {
-                // Google 410 and Graph invalidated cursors require a complete replacement.
-                // The caller still has the old window until this fetch succeeds.
+                // Invalidated cursors require a complete replacement.
+            } catch is AmbiguousProviderChanges {
+                // A replay or a replaced recurrence ID makes the delta ambiguous.
+                // Re-read once without a cursor, never publish an intermediate page.
             }
         }
-        return try await load(calendar, range, since: nil)
+        do {
+            return try await load(calendar, range, baseline: baseline, incremental: false)
+        } catch is AmbiguousProviderChanges {
+            throw ProviderFailure.incomplete
+        }
     }
 
     private func load(_ calendar: ProviderCalendar, _ range: Range<Date>,
-                      since previous: ProviderWindow?) async throws -> ProviderWindow {
+                      baseline: ProviderWindow?, incremental: Bool) async throws -> ProviderWindow {
+        let previous = incremental ? baseline : nil
         let parts: [String]
         let query: [String: String]
         let from = range.lowerBound.ISO8601Format()
@@ -72,47 +79,56 @@ extension ProviderClient {
             parts = calendar.isDefault ? ["calendarView", "delta"] : ["calendars", calendar.sourceID, "calendarView"]
             query = ["startDateTime": from, "endDateTime": to]
         }
-        var events = previous?.events ?? [:]
-        // A provider can replace an ordinary occurrence with an exception that
-        // has a different write ID but the same original scheduled slot.
-        var sourceBySlot = Dictionary(
-            events.values.map { ($0.row.id, $0.sourceID) },
-            uniquingKeysWith: { _, new in new }
-        )
+        var changes = ProviderChanges()
         let cursor = try await pages(parts, query: query, cursor: previous?.cursor) { item in
             guard let id = item["id"] as? String, !id.isEmpty else { throw ProviderFailure.incomplete }
-            if let marker = item["@removed"], !(marker is Object) {
-                throw ProviderFailure.incomplete
+            if let marker = item["@removed"] {
+                guard provider == .microsoft, let fields = marker as? Object,
+                      fields["reason"] == nil || fields["reason"] as? String == "deleted" else {
+                    throw ProviderFailure.incomplete
+                }
             }
-            if let old = events.removeValue(forKey: id) {
-                sourceBySlot[old.row.id] = nil
-            }
-            if item["status"] as? String == "cancelled" || item["isCancelled"] as? Bool == true ||
-                item["@removed"] != nil {
+            let deleted = provider == .google ? item["status"] as? String == "cancelled" :
+                item["isCancelled"] as? Bool == true || item["@removed"] != nil
+            if deleted {
+                if let known = baseline?.events[id]?.modified, let incoming = try modificationDate(item),
+                   incoming < known {
+                    throw AmbiguousProviderChanges()
+                }
+                let slot = try occurrenceIdentity(item, calendarID: calendar.id, sourceID: id).id
+                try changes.remove(id, slot: slot)
                 return
             }
+            if incremental, item["start"] == nil || item["end"] == nil {
+                // Sparse changes do not describe a complete display row.
+                throw AmbiguousProviderChanges()
+            }
             let event = try occurrence(item, calendar: calendar, sourceID: id)
-            if let old = previous?.events[id], let version = old.version,
-               version == event.version, old.row != event.row {
-                // A delta with unchanged revision but missing or contradictory
-                // display fields must not erase the saved title or location.
-                throw ProviderFailure.incomplete
+            if let old = baseline?.events[id] {
+                if incremental, old.version != nil, event.version == nil {
+                    throw AmbiguousProviderChanges()
+                }
+                if let version = old.version, version == event.version, old.row != event.row {
+                    // Missing or contradictory display fields under an unchanged
+                    // revision must not erase the saved title or location.
+                    throw ProviderFailure.incomplete
+                }
+                if let known = old.modified, let incoming = event.modified, incoming < known {
+                    throw AmbiguousProviderChanges()
+                }
             }
-            if let oldID = sourceBySlot.removeValue(forKey: event.row.id) {
-                events[oldID] = nil
-            }
-            // A move can leave the originally requested range. Deltas may also
-            // include unrelated events from outside a bounded initial sync.
-            let inRange = event.row.start < range.upperBound && event.row.end > range.lowerBound
-            if inRange {
-                events[id] = event
-                sourceBySlot[event.row.id] = id
-            }
+            try changes.record(event)
         }
         if cursor == nil && (provider == .google || calendar.isDefault) {
             throw ProviderFailure.incomplete
         }
+        let events = try changes.apply(to: baseline, incremental: incremental, in: range)
         return ProviderWindow(calendar: calendar, range: range, events: events, cursor: cursor)
+    }
+
+    private func modificationDate(_ item: Object) throws -> Date? {
+        let key = provider == .google ? "updated" : "lastModifiedDateTime"
+        return try (item[key] as? String).map(ProviderDates.instant)
     }
 
     private func occurrence(_ item: Object, calendar: ProviderCalendar, sourceID: String) throws -> ProviderOccurrence {
@@ -147,7 +163,8 @@ extension ProviderClient {
         guard label == nil || label is NSNull || label is String else { throw ProviderFailure.incomplete }
         let location = label as? String
         let version = item[google ? "etag" : "@odata.etag"] as? String
-        let id = try occurrenceID(item, calendarID: calendar.id, sourceID: sourceID)
+        let modified = try modificationDate(item)
+        let identity = try occurrenceIdentity(item, calendarID: calendar.id, sourceID: sourceID)
         let hasGuests = (item["attendees"] != nil && (item["attendees"] as? [Object])?.isEmpty != true) ||
             item["attendeesOmitted"] as? Bool == true
         let guest: Bool
@@ -171,12 +188,14 @@ extension ProviderClient {
         } else {
             nil
         }
-        let row = ExternalCalendarSnapshot.Event(id: id, title: title.isEmpty ? "Busy" : title, start: lower,
+        let row = ExternalCalendarSnapshot.Event(id: identity.id, title: title.isEmpty ? "Busy" : title, start: lower,
                                                  end: upper == lower ? lower.addingTimeInterval(60) : upper,
                                                  allDay: allDay, location: location, color: google ? "blue" : "purple")
         return ProviderOccurrence(
             sourceID: sourceID,
             version: version,
+            modified: modified,
+            moved: identity.original.map { $0 != lower } ?? false,
             recurring: recurring,
             canEditLocation: google || hasPlainLocation(item),
             restriction: restriction,
@@ -210,20 +229,24 @@ extension ProviderClient {
         return true
     }
 
-    private func occurrenceID(_ item: Object, calendarID: String, sourceID: String) throws -> String {
+    private func occurrenceIdentity(_ item: Object, calendarID: String, sourceID: String) throws
+        -> (id: String, original: Date?) {
         let google = provider == .google
         if let master = item[google ? "recurringEventId" : "seriesMasterId"] as? String, !master.isEmpty {
             if google, let original = item["originalStartTime"] as? Object {
                 let day = original["date"] != nil
                 let slot = try eventDate(original, allDay: day)
-                return ExternalCalendarSnapshot.opaqueID(calendarID, master, day ? "day" : "time", slot.ISO8601Format())
+                return (
+                    ExternalCalendarSnapshot.opaqueID(calendarID, master, day ? "day" : "time", slot.ISO8601Format()),
+                    slot
+                )
             }
             if !google, let original = item["originalStart"] as? String {
                 let slot = try ProviderDates.instant(original)
-                return ExternalCalendarSnapshot.opaqueID(calendarID, master, "time", slot.ISO8601Format())
+                return (ExternalCalendarSnapshot.opaqueID(calendarID, master, "time", slot.ISO8601Format()), slot)
             }
         }
-        return ExternalCalendarSnapshot.opaqueID(calendarID, sourceID)
+        return (ExternalCalendarSnapshot.opaqueID(calendarID, sourceID), nil)
     }
 
     /// Check current rights even for inserts. For mutations also reread the exact
@@ -282,7 +305,8 @@ extension ProviderClient {
         if let original = draft.original, id != original.sourceID {
             // Graph can replace a recurring slot with an exception having a new ID.
             guard original.recurring,
-                  (try? occurrenceID(response, calendarID: calendar.id, sourceID: id)) == original.row.id else {
+                  (try? occurrenceIdentity(response, calendarID: calendar.id, sourceID: id).id) == original.row.id
+            else {
                 throw ProviderFailure.uncertain
             }
         }

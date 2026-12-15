@@ -16,6 +16,8 @@ struct PhoneDashboardDrawer: View {
     let engine: CalendarEngine
     let theme: Theme
     @Binding var tab: DashTab
+    @ScaledMetric(relativeTo: .caption2) private var scopeSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 19
     /// Dismiss the drawer, then fly the canvas to an item (deadline rows, event-todo rows).
     var onReveal: (String) -> Void
     /// Dismiss the drawer, then navigate to a note's home scope (daily ISO / "week:…" / "month:…").
@@ -48,6 +50,7 @@ struct PhoneDashboardDrawer: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     dashboardTitle(scope, headline)
+                        .fixedSize(horizontal: false, vertical: true)
                     PhoneDashTabs(tab: $tab, theme: theme).fixedSize()
                 }
             }
@@ -75,12 +78,13 @@ struct PhoneDashboardDrawer: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(scope == "day" ? "DAILY DASHBOARD"
                 : scope == "week" ? "WEEKLY DASHBOARD" : "MONTHLY DASHBOARD")
-                .font(.system(size: 10))
+                .font(.system(size: scopeSize))
                 .kerning(1.5)
                 .foregroundStyle(theme.textMuted)
             Text(headline)
                 .accessibilityIdentifier("dashboard.title")
-                .font(.system(size: 19, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .font(.system(size: titleSize, weight: .semibold))
                 .foregroundStyle(theme.text)
         }
     }
@@ -116,29 +120,34 @@ struct PhoneDashboardDrawer: View {
 private struct PhoneDashTabs: View {
     @Binding var tab: DashTab
     let theme: Theme
+    @ScaledMetric(relativeTo: .caption2) private var tabSize: CGFloat = 11
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body: some View {
         HStack(spacing: 2) {
-            tabButton("TODO", .todo)
-            tabButton("PROJ", .proj)
-            tabButton("NOTE", .note)
+            tabButton("TODO", .todo, "To-dos")
+            tabButton("PROJ", .proj, "Projects")
+            tabButton("NOTE", .note, "Notes")
         }
     }
 
-    private func tabButton(_ label: String, _ t: DashTab) -> some View {
+    private func tabButton(_ label: String, _ t: DashTab, _ title: LocalizedStringKey) -> some View {
         Button {
             tab = t
         } label: {
             Text(label)
-                .font(.system(size: 11, weight: tab == t ? .bold : .regular))
-                .kerning(1.2)
+                .font(.system(size: tabSize, weight: tab == t ? .bold : .regular))
+                .kerning(dynamicType.isAccessibilitySize ? 0 : 1.2)
                 .foregroundStyle(tab == t ? Theme.accent : theme.textMuted)
-                .padding(.horizontal, 9)
-                .frame(minHeight: 44)
+                .padding(.horizontal, dynamicType.isAccessibilitySize ? 5 : 9)
+                .frame(minWidth: 44, minHeight: 44)
                 .background(Capsule().fill(tab == t ? Theme.accent.opacity(0.12) : .clear))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(label)
+        .accessibilityLabel(Text(title))
+        .accessibilityShowsLargeContentViewer { Text(title) }
         .accessibilityAddTraits(tab == t ? .isSelected : [])
     }
 }
@@ -228,7 +237,7 @@ private struct PhoneNotePanel: View {
             ScrollView {
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("Add notes, tasks, or attachments for this \(scope).")
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(theme.text.opacity(0.5))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 6)

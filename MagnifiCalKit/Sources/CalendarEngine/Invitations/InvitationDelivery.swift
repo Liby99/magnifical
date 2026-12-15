@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// The last envelope for this local event. Store it on the sending device,
+/// The last organizer, active guest list and submission state on the sending device,
 /// outside item backups. Never store mail credentials, message body or notes.
 public struct InvitationReceipt: Codable, Sendable, Equatable {
     public let sender: String
@@ -10,6 +10,29 @@ public struct InvitationReceipt: Codable, Sendable, Equatable {
     public let cancelled: Bool
     public let accepted: Bool
     let transaction: UUID
+}
+
+public extension InvitationMessage {
+    /// Review and submission use the same recipient rules. Without a local
+    /// receipt (export or another device), the organizer supplies the list.
+    func validate(previous: InvitationReceipt?) throws {
+        guard let previous else { return }
+        guard sequence > previous.sequence else { throw InvitationError.revision }
+        guard sender.lowercased() == previous.sender.lowercased() else { throw InvitationError.organizerChanged }
+        if previous.cancelled, removesGuests {
+            throw InvitationError.removeGuests
+        }
+        guard !previous.cancelled, !previous.guests.isEmpty else { return }
+        let known = Set(previous.guests.map { $0.lowercased() })
+        let selected = Set(recipients.map { $0.lowercased() })
+        if removesGuests {
+            guard selected.isStrictSubset(of: known) else { throw InvitationError.removeGuests }
+        } else if method == .cancel {
+            guard selected == known else { throw InvitationError.cancelGuests }
+        } else {
+            guard known.isSubset(of: selected) else { throw InvitationError.updateGuests }
+        }
+    }
 }
 
 /// Reserve the sequence before handing the message to the transport. A lost
@@ -43,10 +66,19 @@ struct InvitationHistory {
               previous.map({ $0.sender.lowercased() == mail.sender.lowercased() }) ?? true else {
             throw InvitationError.changed
         }
+        try mail.validate(previous: previous)
         let transaction = UUID()
         func receipt(accepted: Bool) -> InvitationReceipt {
-            InvitationReceipt(sender: mail.sender, guests: mail.recipients, sequence: mail.sequence,
-                              cancelled: mail.method == .cancel, accepted: accepted, transaction: transaction)
+            var guests = mail.recipients
+            if mail.removesGuests {
+                // An interrupted removal must keep the original list until delivery
+                // is confirmed. Never replace it with the people being removed.
+                let removed = Set(mail.recipients.map { $0.lowercased() })
+                guests = (previous?.guests ?? []).filter { !accepted || !removed.contains($0.lowercased()) }
+            }
+            return InvitationReceipt(sender: mail.sender, guests: guests, sequence: mail.sequence,
+                                     cancelled: mail.method == .cancel && !mail.removesGuests,
+                                     accepted: accepted, transaction: transaction)
         }
         let pending = receipt(accepted: false)
         try write(pending)
@@ -85,7 +117,7 @@ public extension CalendarEngine {
     func sendInvitation(_ message: InvitationMessage, from account: InvitationMailAccount,
                         occurrence: InvitationOccurrence, boxID: String, expectedScope: String?,
                         previous: InvitationReceipt?, remember: Bool) async throws -> InvitationReceipt {
-        guard !Self.isDemoMode, ProcessInfo.processInfo.environment["CC_DEMO_DATADIR"] == nil,
+        guard !CalendarTestSession.isolated,
               let expectedScope, expectedScope == cloudAccountScope, !cloudReadOnly else {
             throw InvitationError.disabled
         }
@@ -111,9 +143,7 @@ public actor InvitationKeychain {
     public static let shared = InvitationKeychain()
 
     private func query(_ scope: String) throws -> [String: Any] {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["CC_DEMO"] == nil, environment["CC_DEMO_DATADIR"] == nil,
-              environment["XCTestConfigurationFilePath"] == nil else { throw InvitationError.disabled }
+        guard !CalendarTestSession.isolated else { throw InvitationError.disabled }
         #if DEBUG
             let key = "dev." + scope
         #else

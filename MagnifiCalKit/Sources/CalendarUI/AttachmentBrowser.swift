@@ -28,6 +28,10 @@ public extension Notification.Name {
         : "Deleted \(r.swept) file\(r.swept == 1 ? "" : "s") "
         + "(\(AttachmentCards.fmtBytes(r.sweptBytes))). \(r.referenced) referenced kept, "
         + "\(r.inGrace) unreferenced still in the 7-day grace period."
+    if r.incomplete {
+        a.messageText = "Attachment cleanup paused"
+        a.informativeText = "MagnifiCal couldn’t check every calendar. All files have been kept."
+    }
     a.alertStyle = .informational
     a.addButton(withTitle: "OK")
     a.runModal()
@@ -69,6 +73,7 @@ struct AttachmentBrowserView: View {
     let navigate: ((AttachmentRef) -> Void)?
     var focus: String? = nil // a token id/hash prefix: reveal this row on open
     @Environment(\.colorScheme) private var scheme
+    @State private var incomplete = false
     @State private var rows: [AttachmentInventoryRow] = []
     @State private var expanded: Set<String> = []
     @State private var focusedRow: String? // briefly highlighted (the "here it is" flash)
@@ -79,7 +84,9 @@ struct AttachmentBrowserView: View {
             header(theme)
             Divider()
             if rows.isEmpty {
-                Text("No attachments yet — paste or drag files into any note.")
+                Text(incomplete
+                    ? "Couldn’t check every calendar. Attachment cleanup is paused."
+                    : "No attachments yet — paste or drag files into any note.")
                     .font(.system(size: 12)).foregroundStyle(theme.textMuted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -98,7 +105,13 @@ struct AttachmentBrowserView: View {
         }
         .background(theme.bg)
         .frame(minWidth: 560, minHeight: 380)
-        .onAppear { rows = engine.attachmentInventory() }
+        .onAppear { reload() }
+    }
+
+    private func reload() {
+        let inventory = engine.completeAttachmentInventory()
+        incomplete = inventory == nil
+        rows = inventory ?? []
     }
 
     /// "Show in Attachment Browser": expand the focused file's row, scroll it to center,
@@ -164,10 +177,14 @@ struct AttachmentBrowserView: View {
         a.addButton(withTitle: "Remove").hasDestructiveAction = true
         a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        for row in doomed {
+        // A note may have arrived while the confirmation dialog was open.
+        reload()
+        guard !incomplete else { return }
+        let candidates = Set(doomed.map(\.id))
+        for row in rows where candidates.contains(row.id) && row.refs.isEmpty && row.meta != nil {
             engine.attachments.remove(hash: row.id)
         }
-        rows = engine.attachmentInventory()
+        reload()
     }
 
     @ViewBuilder private func rowView(_ row: AttachmentInventoryRow, _ theme: Theme) -> some View {
