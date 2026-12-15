@@ -135,11 +135,14 @@
 
         func testAccessibleNoteReflowsInNarrowWindow() throws {
             try launch("empty", size: .accessibilityExtraExtraExtraLarge)
-            // These two window gestures target the 11-inch Pro's full-screen
-            // geometry. No simulator settings or application layout overrides.
-            try XCTSkipUnless(app.frame.size == CGSize(width: 834, height: 1210),
-                              "Requires the 11-inch M4 or M5 iPad Pro simulator")
-            let full = CGRect(x: 0, y: 0, width: 1210, height: 834)
+            // Resize the actual iPadOS window. Use the starting screen's dimensions
+            // to verify that restoring it takes us back to the same workspace.
+            let portrait = XCUIScreen.main.screenshot().image.size
+            let proSizes = [CGSize(width: 834, height: 1210), CGSize(width: 1032, height: 1376)]
+            try XCTSkipUnless(proSizes.contains(portrait),
+                              "Requires an 11- or 13-inch M4 or M5 iPad Pro simulator, found \(portrait)")
+            restoreFullScreen(CGRect(origin: .zero, size: portrait))
+            let full = CGRect(x: 0, y: 0, width: portrait.height, height: portrait.width)
             let window = app.windows.firstMatch
             XCUIDevice.shared.orientation = .landscapeLeft
             restoreFullScreen(full)
@@ -202,6 +205,12 @@
             XCTAssertTrue(app.otherElements["dashboard.dock"].waitForExistence(timeout: 5))
             XCTAssertTrue(heading.waitForExistence(timeout: 5))
             XCTAssertEqual(heading.label, date)
+            XCTAssertTrue(edit.waitForExistence(timeout: 5))
+            edit.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            XCTAssertEqual(field.value as? String, draft)
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(field.waitForNonExistence(timeout: 5))
         }
 
         func testRotationAndDashboard() throws {
@@ -269,7 +278,20 @@
         }
 
         private func maximize(_ frame: CGRect, file: StaticString = #filePath, line: UInt = #line) {
-            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.017)).doubleTap()
+            // The status bar can sit above the window controls when a resized
+            // window touches the top of the display. Locate them from the canvas.
+            let window = app.windows.firstMatch
+            if #available(iOS 27, *) {
+                let viewport = app.otherElements["calendar.viewport"].firstMatch
+                let titleY = viewport.frame.minY - window.frame.minY - 17
+                window.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: 40, dy: titleY)).tap()
+                let zoom = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Zoom"]
+                XCTAssertTrue(zoom.waitForExistence(timeout: 4), file: file, line: line)
+                zoom.tap()
+            } else {
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.017)).doubleTap()
+            }
             XCTAssertTrue(app.wait(for: \.frame, toEqual: frame, timeout: 5),
                           "Expected full-screen \(frame), found \(app.frame)", file: file, line: line)
         }

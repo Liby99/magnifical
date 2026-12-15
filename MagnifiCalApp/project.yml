@@ -27,6 +27,10 @@ targets:
       - name: Identify local Debug build
         script: /bin/sh "$SRCROOT/scripts/debug-revision.sh"
         basedOnDependencyAnalysis: false
+        # A new commit can change only this label. Xcode must then sign the
+        # updated bundle even when the executable was already up to date.
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MagnifiCalBuild.txt"
     sources:
       - path: Sources
       - path: Assets.xcassets

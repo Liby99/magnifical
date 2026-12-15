@@ -17,4 +17,7 @@ if revision=$(git rev-parse --short=9 HEAD 2>/dev/null); then
         label="$label · edits"
     fi
 fi
-printf '%s' "$label" > "$resources/MagnifiCalBuild.txt"
+stamp="$resources/MagnifiCalBuild.txt"
+if ! printf '%s' "$label" | cmp -s - "$stamp"; then
+    printf '%s' "$label" > "$stamp"
+fi
