@@ -68,9 +68,7 @@ public final class DemoController {
     // @ObservationIgnored: these mutate EVERY FRAME from the render closure — they must not churn the
     // observation machinery or invalidate any view.
     @ObservationIgnored var benchActive = false // internal: read by DemoController+Bench.swift
-    @ObservationIgnored var benchMoves: [(Double, Double)] =
-        [] // moving-phase windows (start, end); internal: read by DemoController+Bench.swift
-    @ObservationIgnored var moveStart: Double = 0 // internal: read by DemoController+Bench.swift
+    @ObservationIgnored let motion = BenchMotion()
     @ObservationIgnored var benchFrames: [Double] = [] // internal: read by DemoController+Bench.swift
     @ObservationIgnored var hudRing: [Double] =
         [] // recent frame timestamps (HUD window); internal: read by DemoController+Bench.swift
@@ -79,6 +77,13 @@ public final class DemoController {
     static let frameStep = 0.016 // internal: read by DemoController+Bench.swift
 
     public init() {}
+
+    /// Functional smoke runs can stay behind other apps. macOS can throttle
+    /// these windows, so only foreground runs qualify for timing comparisons.
+    public static var isBackgroundBench: Bool {
+        CalendarEngine.demoScene.hasPrefix("bench-")
+            && ProcessInfo.processInfo.environment["CC_BENCH_BACKGROUND"] == "1"
+    }
 
     /// Kick off the scene named by CC_DEMO once the view has a real size. Safe to call repeatedly.
     public func startIfDemo(engine: CalendarEngine, size: CGSize) {
@@ -89,11 +94,13 @@ public final class DemoController {
         // Script-launched app bundles (BIN=MagnifiCal.app/... bench runs) start UNACTIVATED: no key
         // window, and the bench window can sit occluded behind the user's session — which pauses
         // presents and records a run that measures nothing. Front the window like the CLI shell does.
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        if !Self.isBackgroundBench {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        }
         // The manual-benchmark scene ("idle") drives NOTHING — the human scrolls the real pointer — so it
         // must NOT install the synthetic click-through cursor panel that scripted scenes use.
-        if !Self.isIdleScene {
+        if !Self.isIdleScene, !Self.isBackgroundBench {
             installCursorPanel()
         }
         Task { await run(CalendarEngine.demoScene) }
@@ -102,7 +109,7 @@ public final class DemoController {
     /// CC_DEMO=idle (or bench-idle): the manual-benchmark mode. isDemoMode is TRUE, so every background
     /// source (iCloud sync, ICS feeds, Apple-Calendar import, notifications, the now-timer) is off and the
     /// store is the throwaway CC_DEMO_DATADIR — identical to the CalendarMac bench — but no scene scripts
-    /// input. Point CC_DEMO_DATADIR at a dir holding a data.json copy of bench/year-display-2026.json and
+    /// input. Point CC_DEMO_DATADIR at a generated benchmark directory and
     /// turn on CC_FPS_HUD=1 to A/B the Xcode CalendarApp against the CalendarMac harness by hand.
     static var isIdleScene: Bool {
         CalendarEngine.demoScene == "idle" || CalendarEngine.demoScene == "bench-idle"
@@ -142,6 +149,7 @@ public final class DemoController {
         case "bench-weekday-zoom": await sceneBenchWeekDayZoom()
         case "bench-day-zoomin": await sceneBenchDayZoomIn()
         case "bench-pinch-zoom": await sceneBenchPinchZoom()
+        case "bench-pinch-interrupt": await sceneBenchPinchZoom(interrupt: true)
         case "bench-notify-plan": await sceneBenchNotifyPlan()
         default:
             NSLog("DemoController: UNKNOWN scene '%@' — falling back to timed-week (check the CC_DEMO value)", scene)

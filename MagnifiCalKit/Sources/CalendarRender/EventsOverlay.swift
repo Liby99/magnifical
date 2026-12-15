@@ -185,7 +185,9 @@ public struct EventsOverlay: View {
         let clipRight = dashboardLeftAnimated(input) // day-view dashboard mask (slides in from the right)
         let bandClip = CGRect(x: Layout.labelW, y: 0, width: max(0, clipRight - Layout.labelW), height: input.vp.h)
         let bandAll = bandItems()
-        let layers = timedLayers(anim, tlOut, outMul, clipRight)
+        let layers = RenderProf.measure("timedLayers", "2a_timedLayers") {
+            timedLayers(anim, tlOut, outMul, clipRight)
+        }
 
         ZStack(alignment: .topLeading) {
             // Rest-year layer cache: plain bands render into rigid canvases that CoreAnimation
@@ -629,58 +631,17 @@ extension EventsOverlay {
     /// the whole layer (a page-turn fades the outgoing set out / incoming set in); `keyTag` keeps
     /// the incoming set's ForEach ids distinct from the outgoing set's during the cross-fade.
     private func timedItems(_ tl: TimelineInfo, focus: Int, fadeMul: CGFloat = 1, keyTag: String = "") -> [Item2] {
-        // `subLabels` carries the anchor-zone time (e.g. "12:00 – 14:00 (PST)") for events whose anchor
-        // differs from the view zone. Cached: anchorRangeLabel does real timezone math, and it ran for
-        // EVERY event on EVERY frame (×3 with neighbor months mounted) — hot in the swipe profile.
-        var subLabels: [String: String] = [:]
-        for e in events {
-            let key = SubLabelKey(id: e.id, start: e.startHour, end: e.endHour,
-                                  anchorTz: e.anchorTz ?? "", mainTz: input.mainTz)
-            let lbl: String?
-            if let hit = subLabelCache[key] {
-                lbl = hit
-            } else {
-                lbl = anchorRangeLabel(e, mainTz: input.mainTz)
-                if subLabelCache.count > 2048 {
-                    subLabelCache.removeAll(keepingCapacity: true)
-                }
-                subLabelCache[key] = lbl
-            }
-            if let lbl {
-                subLabels[e.id] = lbl
-            }
-        }
-        // Segment grouping + per-day overlap packing, cached per (year, focus, editGen, dragging):
-        // none of it depends on the per-frame timeline geometry (see timedLayoutCache).
-        let layoutKey = TimedLayoutKey(year: input.year, focus: focus, editGen: editGen, dragging: draggingId)
-        let days: [TimedDayLayout]
-        if let hit = timedLayoutCache[layoutKey] {
-            days = hit
-        } else {
-            // `relDomOf` gates adjacency (returns nil for non-neighbor months), so iterating all years
-            // lets Dec↔Jan spillover events cross the year boundary while far-off months are excluded.
-            // A cross-midnight event splits into per-day segments; each lands in its own day column.
-            var byDay: [Int: [TimedSegment]] = [:]
-            for e in events {
-                for s in timedSegments(e) {
-                    if let rd = relDomOf(input.year, focus, s.event.year, s.event.month, s.event.day) {
-                        byDay[rd, default: []].append(s)
-                    }
-                }
-            }
-            // Pack the OTHER events as if the dragged one weren't in this day, so they don't shrink/
-            // reflow mid-edit; the dragged event then gets no layout slot → eventRect renders it
-            // full-width, and it draws on top (selected → frontmost z). Committed on drop.
-            days = byDay.map { rd, segs in
-                let evs = segs.map(\.event)
-                return TimedDayLayout(rd: rd, segs: segs,
-                                      layout: layoutDay(draggingId != nil ? evs.filter { $0.id != draggingId } : evs))
-            }
-            if timedLayoutCache.count > 64 {
-                timedLayoutCache.removeAll(keepingCapacity: true)
-            }
-            timedLayoutCache[layoutKey] = days
-        }
+        // Pre-mount neighboring layouts even while fully transparent. Nothing is
+        // drawn for fade zero, so skip placement and all per-sticker work there.
+        let key = TimedLayoutKey(
+            year: input.year,
+            focus: focus,
+            editGen: editGen,
+            dragging: draggingId,
+            eventCount: events.count
+        )
+        let month = Self.timedLayout(events: events, key: key)
+        guard fadeMul != 0 else { return [] }
         var gf = input; gf.focus = focus
         let dim = daysInMonth(input.year, focus)
         var placed: [(seg: TimedSegment, rect: CGRect, fade: Double)] = []
@@ -690,7 +651,7 @@ extension EventsOverlay {
         // normal items: they draw above plain stickers but below active ones.
         var pinned: [(seg: TimedSegment, rect: CGRect, fade: Double, rank: Int, top: Bool)] = []
         var segRects: [(seg: TimedSegment, rect: CGRect)] = [] // reused per day (no per-day realloc)
-        for day in days {
+        for day in month.days {
             let rd = day.rd
             // Spillover day (belongs to the previous/next month) → drawn dimmed but fully interactive;
             // a month-edge flip cross-fades the dim/bright swap. (rd<1 → prev month, rd>dim → next.)
@@ -738,7 +699,10 @@ extension EventsOverlay {
         // overlays, e.g. the swatch hover color-preview); only GEOMETRY is served from the layout
         // cache. The cached segment copies bake the event values at cache-build time, so drawing
         // them directly ate any transient styling that (by design) doesn't bump editGen.
-        let freshById = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // A cached source index points into this frame's array. Never copy the
+        // entire year's events into a dictionary for each mounted month.
+        let showText = input.z >= 1.5
+        let zone = showText ? DeadlineTZ.concrete(input.mainTz) : input.mainTz
         // Hover promotion (see bandItems): boxes the hovered event's segments overlap render as
         // glass views (forceGlass) so its glass frosts them — glass-on-glass, hover-only cost.
         let hoverRects = hovered.map { h in placed.filter { $0.seg.event.id == h }.map(\.rect) } ?? []
@@ -747,13 +711,13 @@ extension EventsOverlay {
             let a = activation(id)
             let z: Double = a.isActive ? a.z : Double(i)
             var ev = p.seg.event // segment-shaped copy (per-day split hours) — keep its geometry fields
-            if let fresh = freshById[id] {
+            let fresh = month.source(id, in: events)
+            if let fresh {
                 ev.color = fresh.color; ev.title = fresh.title
             }
             // The Item2 id must be unique per SEGMENT (a split event draws twice), but activation/badges
             // stay keyed by the shared event id → selecting highlights every segment at once.
             let segKey = "\(id)#\(p.seg.event.month * 100 + p.seg.event.day)"
-            let showText = input.z >= 1.5
             // Hide the title ONLY on the segment the editor is over (rect match) — the other
             // segments of a cross-midnight event keep showing the title (which updates live as
             // you type), instead of going blank.
@@ -762,8 +726,11 @@ extension EventsOverlay {
                 editingRect
             )
             let badges = eventBadges[id] ?? []
-            let (timeText, subText, plain) =
-                (fmtHourRange(p.seg.fullStart, p.seg.fullEnd), subLabels[id], plainEff)
+            // Month stickers draw no time labels. In week/day, obtain the
+            // anchor-zone label from the unsplit source after visibility culling.
+            let timeText = showText ? fmtHourRange(p.seg.fullStart, p.seg.fullEnd) : nil
+            let subText = showText ? fresh.flatMap { subLabelCache.label($0, mainTz: zone) } : nil
+            let plain = plainEff
             let promoted = a == .plain && hoverRects.contains { $0.intersects(p.rect) }
             // Plain + not-editing/dragging → the Canvas fast path draws it. Text rendering
             // (week/day zoom) is canvas-drawn ONLY mid-transition (zoomTransient); at settled
@@ -790,7 +757,7 @@ extension EventsOverlay {
         // not these visuals). The "id#MMDD" prefix keeps onlyBox/hideBox segment matching intact.
         for pn in pinned {
             let id = pn.seg.event.id
-            let colorKey = freshById[id]?.color ?? pn.seg.event.color
+            let colorKey = month.source(id, in: events)?.color ?? pn.seg.event.color
             let hidden = (eventBadges[id] ?? []).contains(.hidden)
             let key = "\(id)#\(pn.seg.event.month * 100 + pn.seg.event.day)!\(pn.top ? "t" : "b")" + keyTag
             let z = 930 - Double(pn.rank) // above plain stickers, below active (950+); innermost on top
@@ -898,66 +865,38 @@ extension EventsOverlay {
 }
 
 public extension EventsOverlay {
-    /// Launch prewarm: the FIRST month/week timeline reveal pays the whole per-event
-    /// anchor-label timezone pass plus per-month segment/overlap packing in one lump — on the
-    /// phone that lump landed inside the user's first zoom-in, stalling its opening frames
-    /// (and, before the tween's first-tick rebase, consuming the whole animation). Fill both
-    /// caches for `months` while the app idles at the year view; keys match timedItems'
-    /// lookups exactly, so the first zoom finds everything hot. Safe to call repeatedly.
+    /// Warm the first zoom's packing and only the requested months' labels.
     @MainActor static func prewarmTimedCaches(events: [TimedEvent], year: Int, months: [Int],
                                               editGen: UInt64, mainTz: String) {
-        for e in events {
-            let key = SubLabelKey(id: e.id, start: e.startHour, end: e.endHour,
-                                  anchorTz: e.anchorTz ?? "", mainTz: mainTz)
-            if subLabelCache[key] == nil {
-                subLabelCache[key] = anchorRangeLabel(e, mainTz: mainTz)
-            }
+        let zone = DeadlineTZ.concrete(mainTz)
+        let requested = Set(months.filter { (0 ... 11).contains($0) })
+        for event in events where event.year == year && requested.contains(event.month) {
+            _ = subLabelCache.label(event, mainTz: zone)
         }
-        for m in months where (0 ... 11).contains(m) {
-            let layoutKey = TimedLayoutKey(year: year, focus: m, editGen: editGen, dragging: nil)
-            if timedLayoutCache[layoutKey] != nil {
-                continue
-            }
-            var byDay: [Int: [TimedSegment]] = [:]
-            for e in events {
-                for s in timedSegments(e) {
-                    if let rd = relDomOf(year, m, s.event.year, s.event.month, s.event.day) {
-                        byDay[rd, default: []].append(s)
-                    }
-                }
-            }
-            timedLayoutCache[layoutKey] = byDay.map { rd, segs in
-                TimedDayLayout(rd: rd, segs: segs, layout: layoutDay(segs.map(\.event)))
-            }
+        for month in requested {
+            let key = TimedLayoutKey(
+                year: year,
+                focus: month,
+                editGen: editGen,
+                dragging: nil,
+                eventCount: events.count
+            )
+            _ = timedLayout(events: events, key: key)
         }
+    }
+
+    @MainActor private static func timedLayout(events: [TimedEvent], key: TimedLayoutKey) -> TimedMonthLayout {
+        if let cached = timedLayoutCache[key] {
+            return cached
+        }
+        let month = TimedMonthLayout(events: events, key: key)
+        if timedLayoutCache.count >= 64 {
+            timedLayoutCache.removeAll(keepingCapacity: true)
+        }
+        timedLayoutCache[key] = month
+        return month
     }
 }
 
-/// Frame-to-frame cache of the anchor-timezone sublabels (see timedItems). The key carries
-/// everything the label depends on; a nil value ("no label") is cached too.
-@MainActor private var subLabelCache: [SubLabelKey: String?] = [:]
-private struct SubLabelKey: Hashable {
-    let id: String
-    let start: CGFloat
-    let end: CGFloat
-    let anchorTz: String
-    let mainTz: String
-}
-
-/// Frame-to-frame cache of a month's segment grouping + per-day overlap packing — the parts of
-/// timedItems that DON'T depend on the per-frame timeline geometry. With the neighbor months
-/// mounted, timedItems runs 3× per frame and full re-packing was the hottest app symbol in the
-/// swipe profile; positions (eventRect) stay per-frame, so nothing visual changes.
-@MainActor private var timedLayoutCache: [TimedLayoutKey: [TimedDayLayout]] = [:]
-struct TimedLayoutKey: Hashable {
-    let year: Int
-    let focus: Int
-    let editGen: UInt64
-    let dragging: String?
-}
-
-struct TimedDayLayout {
-    let rd: Int
-    let segs: [TimedSegment]
-    let layout: [String: EventLayout]
-}
+@MainActor private var subLabelCache = TimedLabelCache()
+@MainActor private var timedLayoutCache: [TimedLayoutKey: TimedMonthLayout] = [:]

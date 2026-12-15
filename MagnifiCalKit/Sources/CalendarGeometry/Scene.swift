@@ -277,7 +277,7 @@ private func buildToday(_ g: SceneInput, _ clock: Clock, mul: CGFloat = 1, fo: I
         let f = frameFor(mo, g, anim: g.monthAnim) // slide the now-line with a month page-turn
         let colW = f.dayW
         let tlTop = f.bandY + 4 * f.trackH + 18
-        let tlBottom = Layout.tlBottomY(g.vp.h)
+        let tlBottom = g.vp.timelineBottom
         let detail = g.z >= Layout.detailZ
         let x = f.x0 + (CGFloat(tDom) - 1) * colW
         items.append(Item(
@@ -310,7 +310,7 @@ private func buildToday(_ g: SceneInput, _ clock: Clock, mul: CGFloat = 1, fo: I
         let f = frameFor(g.focus, g)
         let colW = f.dayW
         let tlTop = f.bandY + 4 * f.trackH + 18
-        let tlBottom = Layout.tlBottomY(g.vp.h)
+        let tlBottom = g.vp.timelineBottom
         let x = f.x0 + (CGFloat(relDom ?? 1) - 1) * colW
         // The today-column red wash fades OUT as the week view opens (z 1.5→2) and stays gone in week
         // and day view — today there is marked by the now-line + the highlighted date/weekday labels.
@@ -457,7 +457,7 @@ private func buildHover(_ g: SceneInput) -> [Item] {
         let f = frameFor(g.focus, g)
         let colW = f.dayW
         let tlTop = f.bandY + 4 * f.trackH + 18
-        let tlBottom = Layout.tlBottomY(g.vp.h)
+        let tlBottom = g.vp.timelineBottom
         let m = hourMetrics(tlTop, tlBottom, g.z, g.tlScroll, g.weekHourH)
         let dcol = h.dom ?? 1
         let x = f.x0 + (CGFloat(dcol) - 1) * colW
@@ -748,7 +748,7 @@ private func buildDetail(_ g: SceneInput, _ clock: Clock, focus: Int, detailMul:
     let weekZoom = clamp(g.z - 1, 0, 1)
 
     let tlTop = bandBottom + 18
-    let tlBottom = Layout.tlBottomY(g.vp.h)
+    let tlBottom = g.vp.timelineBottom
     let hasTL = tlBottom > tlTop
     let hm = hasTL ? hourMetrics(tlTop, tlBottom, g.z, g.tlScroll, g.weekHourH) : HourMetrics(
         viewH: 0,

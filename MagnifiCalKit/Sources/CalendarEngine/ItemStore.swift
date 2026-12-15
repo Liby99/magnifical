@@ -6,7 +6,21 @@ import CalendarGeometry
 import Foundation
 import os
 
+/// Local-only operation journal, co-written with the calendar. A receipt for an
+/// earlier upload cannot acknowledge a later edit of the same item.
+struct UploadIntent: Codable, Equatable, Sendable {
+    let id: UUID
+    let delete: Bool
+
+    init(delete: Bool) {
+        id = UUID()
+        self.delete = delete
+    }
+}
+
 public struct PersistedState: Codable, Sendable {
+    // Excluded from syncSnapshot() and portable exports. Absent in older stores.
+    var unsent: [String: UploadIntent]?
     public var events: [TimedEvent]
     public var bands: [BandEvent]
     public var deadlines: [Deadline]

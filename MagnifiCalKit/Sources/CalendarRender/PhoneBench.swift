@@ -31,9 +31,8 @@ public final class PhoneBenchRunner {
     var size: CGSize = .zero
     var benchActive = false
     var benchFrames: [Double] = []
-    var benchMoves: [(Double, Double)] = []
+    let motion = BenchMotion()
     var hudRing: [Double] = []
-    private var moveStart: Double = 0
     /// Where bench.json/results.log land; tests point this at a temp dir (default: app Documents).
     var outputDir: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("bench", isDirectory: true)
@@ -43,13 +42,14 @@ public final class PhoneBenchRunner {
 
     public init() {}
 
-    /// Per-frame hook from the render TimelineView (one evaluation = one rendered frame). A cheap
-    /// no-op unless a scene is recording or the HUD is on; same-date re-evaluations dedupe.
+    /// Record distinct TimelineView callbacks. Presentation timing requires Instruments.
+    /// A cheap no-op unless a scene is recording or the HUD is on.
     public func benchTick(_ date: Date) {
         guard benchActive || Self.hudEnabled else { return }
         let t = date.timeIntervalSinceReferenceDate
         if benchActive, benchFrames.last != t {
             benchFrames.append(t)
+            motion.tick(zoom: engine?.z, animating: engine?.isAnimating ?? false)
         }
         if Self.hudEnabled, hudRing.last != t {
             hudRing.append(t)
@@ -86,6 +86,7 @@ public final class PhoneBenchRunner {
         case "bench-week-swipe": await sceneWeekSwipe()
         case "bench-day-swipe": await sceneDaySwipe()
         case "bench-pinch-zoom": await scenePinchZoom()
+        case "bench-pinch-interrupt": await scenePinchZoom(interrupt: true)
         default: print("PhoneBench: unknown scene \(scene)")
         }
     }
@@ -94,7 +95,7 @@ public final class PhoneBenchRunner {
     // Shared shape (mirrors the Mac scenes): settle → position → record → mirror-driven legs
     // with wake() + ~0.008s pacing (iPhone touch sampling is 120 Hz even on 60 Hz panels, so
     // two mirror updates per frame is representative) → write results. Gesture legs land in
-    // benchMoves so the moving_* stats isolate what the eye sees.
+    // motion.moves so the moving_* stats isolate what the eye sees.
 
     /// Vertical year fling: setYearScroll sweep 0→max→0 — same mirror PhoneYearDriver feeds.
     /// No begin/endYearScrollGesture: the phone drivers never arm them (year flips are off).
@@ -107,14 +108,14 @@ public final class PhoneBenchRunner {
         let maxY = max(0, yearMaxScroll(engine.viewport))
         let steps = max(2, stepsOverride ?? envInt("CC_BENCH_FLING_STEPS") ?? 120)
         for (from, to) in [(CGFloat(0), maxY), (maxY, CGFloat(0))] {
-            moveStart = Date().timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "year-down" : "year-up")
             for i in 0 ... steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 engine.setYearScroll(from + (to - from) * t)
                 engine.wake()
                 await step()
             }
-            benchMoves.append((moveStart, Date().timeIntervalSinceReferenceDate))
+            motion.end()
             await settle(0.25)
         }
         finish("bench-year-scroll")
@@ -134,7 +135,7 @@ public final class PhoneBenchRunner {
         let q0 = engine.chrome.focus / 3
         for leg in 0 ..< 2 {
             for (from, to) in [(CGFloat(0), maxX), (maxX, CGFloat(0))] {
-                moveStart = Date().timeIntervalSinceReferenceDate
+                motion.begin(leg == 0 ? "quarter-one" : "quarter-all")
                 for i in 0 ... steps {
                     let t = CGFloat(i) / CGFloat(steps)
                     let x = from + (to - from) * t
@@ -148,7 +149,7 @@ public final class PhoneBenchRunner {
                     engine.wake()
                     await step()
                 }
-                benchMoves.append((moveStart, Date().timeIntervalSinceReferenceDate))
+                motion.end()
                 await settle(0.25)
             }
         }
@@ -177,14 +178,14 @@ public final class PhoneBenchRunner {
         }
         for (from, to) in pairs {
             engine.beginMonthGesture()
-            moveStart = Date().timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "month-next" : "month-previous")
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 engine.setMonthProgress((CGFloat(from) + CGFloat(to - from) * t) * pageH, pageH: pageH)
                 engine.wake()
                 await step()
             }
-            benchMoves.append((moveStart, Date().timeIntervalSinceReferenceDate))
+            motion.end()
             engine.endMonthGesture()
             await settle(gap)
         }
@@ -202,14 +203,14 @@ public final class PhoneBenchRunner {
         let maxX = max(0, yearQuarterMaxX(engine.viewport)) // 31·yearDayW − grid width, same overflow math
         let steps = max(2, stepsOverride ?? envInt("CC_BENCH_FLING_STEPS") ?? 120)
         for (from, to) in [(CGFloat(0), maxX), (maxX, CGFloat(0))] {
-            moveStart = Date().timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "month-right" : "month-left")
             for i in 0 ... steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 engine.setMonthHScroll(from + (to - from) * t)
                 engine.wake()
                 await step()
             }
-            benchMoves.append((moveStart, Date().timeIntervalSinceReferenceDate))
+            motion.end()
             await settle(0.25)
         }
         finish("bench-month-hscroll")
@@ -229,37 +230,36 @@ public final class PhoneBenchRunner {
         engine.demoGoToWeek(month: month, week: CGFloat(weeks[0]))
         await settle(0.8)
         begin()
-        // The phone driver's cell width: the grid split into Layout.weekDaysVisible columns
-        // (3 on the phone); engine x-space is weekIndex · 7 · dayW (PhoneWeekDriver's mirror).
-        let dayW = max(1, (engine.viewport.w - Layout.labelW) / Layout.weekDaysVisible)
+        // Mirror the driver's current 3, 5 or 7 day window. Engine offsets are weekIndex · 7 · dayW.
+        let dayW = max(1, (engine.viewport.w - Layout.labelW) / engine.viewport.weekDaysVisible)
         let steps = max(2, stepsOverride ?? envInt("CC_BENCH_SWIPE_STEPS") ?? 40)
         let gap = envDouble("CC_BENCH_SWIPE_GAP") ?? 0.15
         let fwd = zip(weeks, weeks.dropFirst()).map { ($0, $1) }
         let leg = fwd + fwd.reversed().map { ($0.1, $0.0) }
         for (from, to) in leg + leg + leg {
             engine.beginWeekGesture()
-            moveStart = Date().timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "week-next" : "week-previous")
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 engine.setWeekProgress((CGFloat(from) + CGFloat(to - from) * t) * 7 * dayW, dayW: dayW)
                 engine.wake()
                 await step()
             }
-            benchMoves.append((moveStart, Date().timeIntervalSinceReferenceDate))
+            motion.end()
             _ = engine.endWeekGesture()
             await settle(gap)
         }
         // Second leg: the hour timeline (the week view's other finger axis).
         let maxY = max(0, engine.timelineMaxScroll(atZ: 2))
         for (from, to) in [(CGFloat(0), maxY), (maxY, CGFloat(0))] {
-            moveStart = Date().timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "hours-down" : "hours-up")
             for i in 0 ... steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 engine.setTlScroll(from + (to - from) * t)
                 engine.wake()
                 await step()
             }
-            benchMoves.append((moveStart, Date().timeIntervalSinceReferenceDate))
+            motion.end()
             await settle(0.25)
         }
         finish("bench-week-swipe")
@@ -269,8 +269,10 @@ public final class PhoneBenchRunner {
     func sceneDaySwipe() async {
         guard let engine else { return }
         await settle(1.2)
-        engine.jumpToDay(engine.year, 5, 15) // June 15
-        await settle(0.8)
+        guard await BenchMotion.prepareDay(engine: engine, month: 5, day: 15) else {
+            print("Day swipe benchmark cancelled before recording. The selected day did not land.")
+            return
+        }
         begin()
         let dayW = max(1, engine.daily.frac * (engine.viewport.w - Layout.labelW))
         let steps = max(2, stepsOverride ?? envInt("CC_BENCH_SWIPE_STEPS") ?? 40)
@@ -278,14 +280,14 @@ public final class PhoneBenchRunner {
         let tour = [(15, 16), (16, 17), (17, 16), (16, 15), (15, 16), (16, 17), (17, 16), (16, 15)]
         for (from, to) in tour {
             engine.beginDayGesture()
-            moveStart = Date().timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "day-next" : "day-previous")
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 engine.setDayProgress((CGFloat(from - 1) + CGFloat(to - from) * t) * dayW)
                 engine.wake()
                 await step()
             }
-            benchMoves.append((moveStart, Date().timeIntervalSinceReferenceDate))
+            motion.end()
             _ = engine.endDayGesture()
             await settle(gap)
         }
@@ -294,37 +296,27 @@ public final class PhoneBenchRunner {
 
     /// Continuous pinch year→day→year (z 0→3→0) ×3 through the real magnify path — crosses
     /// every zoom seam, including the sticker Canvas↔view handoffs. Mirrors the Mac scene.
-    func scenePinchZoom() async {
+    func scenePinchZoom(interrupt: Bool = false) async {
         guard let engine else { return }
         await settle(1.2)
         engine.demoGoToYear(centerMonth: 6) // July centered — the dense month under the pinch anchor
         await settle(0.8)
         begin()
-        let pt = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-        let steps = stepsOverride ?? 90
-        for _ in 0 ..< 3 {
-            for zoomIn in [true, false] {
-                engine.demoMagnify(delta: 0, atView: pt, began: true, ended: false)
-                moveStart = Date().timeIntervalSinceReferenceDate
-                for _ in 1 ... steps {
-                    let d: CGFloat = (zoomIn ? 1 : -1) * (0.7 * 3 / CGFloat(steps))
-                    engine.demoMagnify(delta: d, atView: pt, began: false, ended: false)
-                    engine.wake()
-                    await step()
-                }
-                benchMoves.append((moveStart, Date().timeIntervalSinceReferenceDate))
-                engine.demoMagnify(delta: 0, atView: pt, began: false, ended: true)
-                await settle(0.35)
+        await motion.runPinch(engine: engine, size: size, interrupt: interrupt, steps: stepsOverride ?? 90) { delay in
+            if self.pauseScale > 0 {
+                await self.settle(delay)
+            } else {
+                await Task.yield()
             }
         }
-        finish("bench-pinch-zoom")
+        finish(interrupt ? "bench-pinch-interrupt" : "bench-pinch-zoom")
     }
 
     // ── Plumbing ───────────────────────────────────────────────────────────────────────────
 
     private func begin() {
+        motion.reset()
         benchFrames.removeAll()
-        benchMoves.removeAll()
         RenderProf.reset()
         benchActive = true
         RenderProf.mark("benchBegin")
@@ -336,18 +328,30 @@ public final class PhoneBenchRunner {
         writeResults(scene)
     }
 
-    /// Stats + console + files. Returns the dict for tests. Adds two phone-only keys on top of
+    /// Stats + console + files. Returns the dict for tests. Adds device-relative keys to
     /// the Mac-identical BenchStats payload: budget_ms and frames_over_budget (device-relative —
     /// hitches_over_33ms is kept as-is for cross-log comparability).
     @discardableResult
     func writeResults(_ scene: String) -> [String: Any]? {
-        guard var out = BenchStats.results(frames: benchFrames, moves: benchMoves) else {
+        guard var out = BenchStats.results(frames: benchFrames, moves: motion.moves) else {
             print("PhoneBench: \(scene) produced too few frames for stats")
             return nil
         }
         let deltas = zip(benchFrames.dropFirst(), benchFrames).map { $0 - $1 }.filter { $0 > 0 }
+        out["scene"] = scene
+        out["size_points"] = [Int(size.width), Int(size.height)]
+        #if targetEnvironment(simulator)
+            out["environment"] = "simulator"
+        #elseif os(iOS)
+            out["environment"] = "device"
+        #else
+            out["environment"] = "host-test"
+        #endif
         out["budget_ms"] = (budgetMs * 100).rounded() / 100
         out["frames_over_budget"] = deltas.filter { $0 > budgetMs / 1000 + 0.0005 }.count
+        out["motion"] = motion.results(budgetMs: budgetMs) { [weak engine] start, end in
+            engine?.sleepOverlap(start, end) ?? 0
+        }
         let layers = RenderProf.summary()
         if !layers.isEmpty {
             out["layers_ms"] = layers
@@ -361,7 +365,7 @@ public final class PhoneBenchRunner {
         let fm = FileManager.default
         try? fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
         if let data = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]) {
-            try? data.write(to: outputDir.appendingPathComponent("bench.json"))
+            try? data.write(to: outputDir.appendingPathComponent("bench.json"), options: .atomic)
         }
         let logURL = outputDir.appendingPathComponent("results.log")
         let entry = line + "\n"

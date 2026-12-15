@@ -4,7 +4,7 @@
 
 <h1 align="center">MagnifiCal</h1>
 
-<p align="center">MagnifiCal is a calendar for Mac that you navigate by zooming.</p>
+<p align="center">MagnifiCal is a calendar for Mac, iPhone and iPad that you navigate by zooming.</p>
 
 <p align="center">
   <picture>
@@ -18,10 +18,10 @@
 - **One continuous canvas.** Pinch to glide from the whole year down to a single day — the calendar re-forms as you zoom instead of switching between separate screens.
 - **The big picture and the small one.** Trips, deadlines, and long-running plans stretch across the year view; your day's schedule sits on an hourly timeline.
 - **Notes and to-dos, everywhere.** Every event and every day can hold notes and checklists, and dashboards gather them up: a to-do list, a notepad, and a timeline for each of your projects.
-- **Your calendar stays yours.** Everything lives on your own Mac and syncs to your other devices through your own iCloud. No accounts, no servers, no tracking.
+- **Your calendar stays yours.** Keep local calendars on your device and sync them through your private iCloud database in an entitled build.
 - **Plays well with your other calendars.** See your Apple Calendar, Google Calendar, and Outlook events alongside your own — hide, recolor, or annotate them without changing the originals.
 - **An optional AI assistant.** Ask questions about your schedule or have it make changes for you. It's entirely optional and off until you set it up.
-- **At home on your devices.** Works on macOS 15 and later, with a companion iPhone app for viewing your calendar on the go.
+- **At home on your devices.** The source tree includes macOS 15+ and iOS and iPadOS 26+ apps. On a wide iPad, open the dashboard alongside the calendar.
 
 <p align="center">
   <picture>
@@ -39,6 +39,14 @@
 - Download it free from the [releases page](../../releases/latest) — it keeps itself up to date.
 - Or get it on the Mac App Store — the same app; buying it is a way to support development.
 - The iPhone companion is available through TestFlight.
+
+## Building the latest source
+
+The main branch can include changes ahead of the published downloads. The mobile app supports creating and editing events, deadlines, and dashboard notes. Open the More menu to search, jump to a day, undo a change, or switch calendars. The iPad layout adjusts as the window resizes.
+
+The Google and Microsoft integrations require [installed-app client registrations and calendar permissions](MagnifiCalKit/docs/provider-calendars.md). Use Calendar accounts to select calendars and authorize changes. The provider login stays on that device. Private iCloud display copies require a signed build with the correct CloudKit container and schema. A connected device must refresh the calendar before other devices can see new changes.
+
+Run the package tests from the repository root with `swift test --package-path MagnifiCalKit`. To run the isolated mobile UI tests, select the shared `MagnifiCalPhoneDebug` scheme and an iPhone or iPad simulator in Xcode. The UI tests use a throwaway synthetic calendar. See [the benchmark guide](MagnifiCalKit/bench/PHONE.md) for reproducible motion tests.
 
 ## Contributing
 

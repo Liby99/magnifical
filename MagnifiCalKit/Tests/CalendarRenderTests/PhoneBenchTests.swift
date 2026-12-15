@@ -7,6 +7,21 @@ import XCTest
 /// feed runs on the macOS host, so `swift test` exercises the harness end-to-end.
 @MainActor
 final class PhoneBenchTests: XCTestCase {
+    private func isolatedEngine() -> CalendarEngine {
+        let previous = ProcessInfo.processInfo.environment["CC_DEMO_DATADIR"]
+        let dir = tempDir()
+        setenv("CC_DEMO_DATADIR", dir.path, 1)
+        addTeardownBlock {
+            if let previous {
+                setenv("CC_DEMO_DATADIR", previous, 1)
+            } else {
+                unsetenv("CC_DEMO_DATADIR")
+            }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return CalendarEngine()
+    }
+
     private func tempDir() -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("phonebench-\(UUID().uuidString)", isDirectory: true)
@@ -43,7 +58,11 @@ final class PhoneBenchTests: XCTestCase {
             runner.benchTick(Date(timeIntervalSinceReferenceDate: t))
             t += i == 30 ? 0.05 : 0.02
         }
-        runner.benchMoves = [(100.0, t)]
+        runner.motion.begin("test", at: 100, reference: 100)
+        for frame in runner.benchFrames {
+            runner.motion.tick(at: frame)
+        }
+        runner.motion.end(at: t)
         let out = try XCTUnwrap(runner.writeResults("bench-test"))
         XCTAssertEqual(out["budget_ms"] as? Double, 16.67)
         XCTAssertEqual(out["frames_over_budget"] as? Int, 59) // every 20ms frame + the hitch
@@ -54,6 +73,8 @@ final class PhoneBenchTests: XCTestCase {
             with: Data(contentsOf: runner.outputDir.appendingPathComponent("bench.json"))
         ) as? [String: Any]
         XCTAssertEqual(json?["hitches_over_33ms"] as? Int, 1)
+        let report = try XCTUnwrap(json?["motion"] as? [String: Any])
+        XCTAssertEqual(report["max_ms"] as? Double, 50)
         let log = try String(contentsOf: runner.outputDir.appendingPathComponent("results.log"), encoding: .utf8)
         XCTAssertTrue(log.contains("[ios|bench-test/"), log)
         XCTAssertTrue(log.contains("hitches(>33ms) 1"), log)
@@ -86,7 +107,7 @@ final class PhoneBenchTests: XCTestCase {
     // ── Scene smoke: the mirrors actually move the engine ─────────────────────────────────
 
     func testYearScrollSceneDrivesEngineAndWritesResults() async {
-        let engine = CalendarEngine()
+        let engine = isolatedEngine()
         engine.setViewport(CGSize(width: 390, height: 800))
         let runner = PhoneBenchRunner()
         runner.engine = engine
@@ -122,7 +143,7 @@ final class PhoneBenchTests: XCTestCase {
         let saved = Layout.yearMinDayW
         Layout.yearMinDayW = 45
         defer { Layout.yearMinDayW = saved }
-        let engine = CalendarEngine()
+        let engine = isolatedEngine()
         engine.setViewport(CGSize(width: 390, height: 800))
         XCTAssertGreaterThan(yearQuarterMaxX(engine.viewport), 0)
         let runner = PhoneBenchRunner()
@@ -144,5 +165,44 @@ final class PhoneBenchTests: XCTestCase {
         probe.cancel()
         XCTAssertTrue(sawOffset, "the sweep never moved a quarter strip")
         XCTAssertEqual(engine.yearQX, [0, 0, 0, 0]) // both legs park back at 0
+    }
+
+    func testDaySwipeSetupWaitsForActualFlyInCompletion() async {
+        let engine = isolatedEngine()
+        engine.setViewport(CGSize(width: 402, height: 874))
+        engine.demoGoToYear(centerMonth: 0)
+        let ticks = Task { @MainActor in
+            var time = Date()
+            while !Task.isCancelled {
+                _ = engine.sceneInput(at: time, viewport: engine.viewport)
+                time.addTimeInterval(0.15)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        defer { ticks.cancel() }
+        let ready = await BenchMotion.prepareDay(engine: engine, month: 6, day: 15)
+        XCTAssertTrue(ready)
+        XCTAssertEqual(engine.z, 3)
+        XCTAssertEqual(engine.focus, 6)
+        XCTAssertEqual(engine.daily.dom, 15)
+    }
+
+    func testPinchInterruptionReturnsToYear() async throws {
+        let engine = isolatedEngine()
+        let size = CGSize(width: 390, height: 844)
+        engine.setViewport(size)
+        let motion = BenchMotion()
+        var turns: [CGFloat] = []
+        await motion.runPinch(engine: engine, size: size, interrupt: true, steps: 8) { delay in
+            if delay == 0.055 {
+                turns.append(engine.z)
+            }
+        }
+        XCTAssertEqual(turns.count, 3)
+        XCTAssertTrue(turns.allSatisfy { $0 > 1.5 && $0 < 2 })
+        XCTAssertEqual(engine.z, 0, accuracy: 0.001)
+        XCTAssertEqual(motion.moves.count, 6)
+        let report = try XCTUnwrap(motion.results(budgetMs: 1000 / 120))
+        XCTAssertEqual(report["interrupted_settles"] as? Int, 3)
     }
 }

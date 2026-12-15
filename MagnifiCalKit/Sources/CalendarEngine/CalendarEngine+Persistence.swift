@@ -17,6 +17,9 @@ extension CalendarEngine {
         let c = CloudSync(engine: self, calendarId: registry.activeId, // sync the ACTIVE calendar's zone
                           readOnly: cloudReadOnly)
         cloud = c
+        // Start tracking before the async account probe. Offline changes still
+        // land in the per-calendar journal even if CloudKit takes hours to start.
+        beginSyncTracking()
         Task { await c.startIfAccountAvailable() }
         // The calendar LIST syncs independently of which calendar is open — started once, kept across
         // switches (stopCloudSync leaves it alone).
@@ -40,6 +43,8 @@ extension CalendarEngine {
 
     /// Nudge a cloud fetch/push (foreground, periodic, or the Connectivity menu's "Sync Now").
     public func syncNow() {
+        flushPendingEdits()
+        refreshProviderCalendars()
         cloud?.syncNow()
         registrySync?.syncNow()
     }
@@ -49,9 +54,8 @@ extension CalendarEngine {
     public func refreshConnectivity() {
         importAppleCalendar()
         importICSFeeds(urls: icsFeedURLs?() ?? [])
-        guard cloud != nil else { return }
-        syncMonitor.isSyncing = true
-        cloud?.syncNow()
+        syncMonitor.isSyncing = cloud != nil
+        syncNow()
     }
 
     /// Current iCloud connectivity, for the settings UI. Instance-free (the settings window
@@ -100,6 +104,7 @@ extension CalendarEngine {
 
     /// ── Persistence ─────────────────────────────────────────────────────────────
     func persistNow() {
+        cancelPendingPersistence()
         flushTagCacheSync() // the persisted rich.tags cache must reflect the latest note text
         let state = PersistedState(
             events: items.events,
@@ -109,8 +114,7 @@ extension CalendarEngine {
             rich: items.richById,
             dailyNotes: items.dailyNotes
         )
-        store.save(state)
-        emitDelta(to: state)
+        persistLocalChanges(state)
         NotificationScheduler.shared.requestResync() // data changed → re-plan the pending window
     }
 
@@ -142,9 +146,12 @@ extension CalendarEngine {
     }
 
     /// Diff the freshly-persisted state against what the sync layer last saw and emit the
-    /// changed record ids. Before the cloud layer attaches, just track the baseline.
-    private func emitDelta(to state: PersistedState) {
-        guard let onLocalChange else { syncedState = state; return }
+    /// changed record ids. Persist intents atomically with data before notifying CloudKit.
+    private func persistLocalChanges(_ state: PersistedState) {
+        guard !cloudReadOnly, cloud != nil || onLocalChange != nil else {
+            saveBaseline(state)
+            return
+        }
         var (up, del) = Self.recordDelta(from: syncedState, to: state)
         // NoteFile records (attachment blobs, design §6): a hash NEWLY referenced by this
         // calendar's notes uploads its blob; a hash no longer referenced ANYWHERE in this
@@ -159,15 +166,53 @@ extension CalendarEngine {
             .compactMap { attachments.resolveHash(forId: $0).map { CloudSync.filePrefix + $0 } }
         del += oldRefs.subtracting(newRefs)
             .compactMap { attachments.resolveHash(forId: $0).map { CloudSync.filePrefix + $0 } }
-        syncedState = state
+        for name in up { unsent[name] = UploadIntent(delete: false) }
+        for name in del { unsent[name] = UploadIntent(delete: true) }
+        saveBaseline(state)
         let dn = up.filter { $0.hasPrefix(CloudSync.dnotePrefix) }
             + del.filter { $0.hasPrefix(CloudSync.dnotePrefix) }.map { "-" + $0 }
         if !dn.isEmpty {
             cloudLog.notice("dnote[2-delta] \(dn.joined(separator: " "), privacy: .public)")
         }
         if !up.isEmpty || !del.isEmpty {
-            onLocalChange(up, del)
+            onLocalChange?(up, del)
         }
+    }
+
+    private func saveBaseline(_ state: PersistedState) {
+        var disk = state
+        if !unsent.isEmpty { disk.unsent = unsent }
+        store.save(disk)
+        syncedState = state
+    }
+
+    /// CKSyncEngine serializes asynchronously. Replay operations it may not have
+    /// recorded yet, including an offline deletion with no body left to scan.
+    func replayUploads(_ names: Set<String>? = nil) {
+        guard !cloudReadOnly, let onLocalChange else { return }
+        var up = [String](), del = [String]()
+        for (name, intent) in unsent where names?.contains(name) ?? true {
+            if intent.delete { del.append(name) } else { up.append(name) }
+        }
+        if !up.isEmpty || !del.isEmpty { onLocalChange(up, del) }
+    }
+
+    /// Only accept the revision that actually went on the wire. Acking a save
+    /// while another edit is debouncing must not persist it as a remote baseline.
+    func acknowledgeUploads(_ sent: [String: UploadIntent]) {
+        var changed = false
+        var newer = Set<String>()
+        for (name, revision) in sent {
+            guard let current = unsent[name] else { continue }
+            if current == revision {
+                unsent[name] = nil
+                changed = true
+            } else {
+                newer.insert(name)
+            }
+        }
+        if changed, let syncedState { saveBaseline(syncedState) }
+        if !newer.isEmpty { replayUploads(newer) }
     }
 
     static func recordDelta(from old: PersistedState?,
@@ -365,67 +410,75 @@ extension CalendarEngine {
                             deadlines: [Deadline] = [], trackNames newNames: [[String]]? = nil,
                             deletedIDs: [String] = [], rich: [String: RichFields] = [:],
                             dailyNotes: [String: String] = [:]) {
-        wake() // remote data landed → a render must run
+        flushPendingEdits()
+        let dirty = Set(unsent.keys)
+        let events = events.filter { !dirty.contains($0.id) }
+        let bands = bands.filter { !dirty.contains($0.id) }
+        let deadlines = deadlines.filter { !dirty.contains($0.id) }
+        let rich = rich.filter { !dirty.contains($0.key) }
+        let dailyNotes = dailyNotes.filter { !dirty.contains(CloudSync.dnoteRecordName(forKey: $0.key)) }
+        let deleted = Set(deletedIDs).subtracting(dirty)
+        let noteDeletes = deleted.compactMap(CloudSync.dnoteKey(fromRecordName:))
+        let tracks = dirty.contains(Self.trackNamesRecordID) ? nil : newNames
+        guard !events.isEmpty || !bands.isEmpty || !deadlines.isEmpty || !rich.isEmpty
+                || !dailyNotes.isEmpty || !deleted.isEmpty || tracks != nil else { return }
+        wake()
         caches.editGen &+= 1
-        caches.deadlineGen &+= 1 // remote change may add/move/remove deadlines
-        let noteDeletes = deletedIDs.compactMap(CloudSync.dnoteKey(fromRecordName:))
+        caches.deadlineGen &+= 1
         if !dailyNotes.isEmpty || !noteDeletes.isEmpty {
-            for (k, v) in dailyNotes {
-                items.dailyNotes[k] = v
-            }
-            for k in noteDeletes {
-                items.dailyNotes[k] = nil
-            }
-            // The notes' own generations (see setDailyNote): todo feeds rebuild, at-rest
-            // note previews repaint — without invalidating the event/band display caches.
             caches.noteGen &+= 1
             noteEdits.gen &+= 1
         }
-        for e in events {
-            Self.upsert(&items.events, e)
-        }
-        for b in bands {
-            Self.upsert(&items.bands, b)
-        }
-        for d in deadlines {
-            Self.upsert(&items.deadlines, d)
-        }
-        for (id, rf) in rich {
-            items.richById[id] = rf
-        }
-        if let newNames, newNames.count == 12, newNames.allSatisfy({ $0.count == 4 }) {
-            items.trackNames = newNames
-        }
-        for id in deletedIDs {
-            items.events.removeAll { $0.id == id }
-            items.bands.removeAll { $0.id == id }
-            items.deadlines.removeAll { $0.id == id }
-            items.richById[id] = nil
-            if selectedId == id {
-                selectedId = nil
+
+        // Rebase whole-state undo snapshots too. Otherwise undoing a local
+        // action would delete the other device's most recent additions.
+        func merging(_ base: EditState) -> EditState {
+            var state = base
+            Self.merge(&state.events, events, deleting: deleted)
+            Self.merge(&state.bands, bands, deleting: deleted)
+            Self.merge(&state.deadlines, deadlines, deleting: deleted)
+            if !rich.isEmpty { state.rich.merge(rich) { _, new in new } }
+            if !dailyNotes.isEmpty { state.dailyNotes.merge(dailyNotes) { _, new in new } }
+            for name in deleted { state.rich[name] = nil }
+            for key in noteDeletes { state.dailyNotes[key] = nil }
+            if let tracks, tracks.count == 12, tracks.allSatisfy({ $0.count == 4 }) {
+                state.trackNames = tracks
             }
+            return state
         }
-        let state = PersistedState(
-            events: items.events,
-            bands: items.bands,
-            deadlines: items.deadlines,
-            monthTrackNames: items.trackNames,
-            rich: items.richById,
-            dailyNotes: items.dailyNotes
-        )
-        store.save(state)
-        syncedState = state // adopt as baseline so the merge doesn't re-emit as a local delta
-        NotificationScheduler.shared.requestResync() // remote merge bypasses persistNow → hook here too
-        if !deletedIDs.isEmpty {
-            onExternalDataChange?()
-        } // a remote delete may have removed an open item
+
+        chrome.contentRevision &+= 1
+        let updated = merging(editState)
+        items.events = updated.events
+        items.bands = updated.bands
+        items.deadlines = updated.deadlines
+        items.richById = updated.rich
+        items.trackNames = updated.trackNames
+        items.dailyNotes = updated.dailyNotes
+        undoStack = undoStack.map(merging)
+        redoStack = redoStack.map(merging)
+        pendingUndo = pendingUndo.map(merging)
+        if let selectedId, deleted.contains(sourceId(of: selectedId)) { select(nil) }
+        saveBaseline(syncSnapshot())
+        NotificationScheduler.shared.requestResync()
+        if !deleted.isEmpty { onExternalDataChange?() }
     }
 
-    private static func upsert<T: Identifiable>(_ arr: inout [T], _ item: T) where T.ID == String {
-        if let i = arr.firstIndex(where: { $0.id == item.id }) {
-            arr[i] = item
-        } else {
-            arr.append(item)
+    /// Linear per batch even on first download. Preserve stable display order,
+    /// last modification per ID and the original delete-wins rule.
+    private static func merge<T: Identifiable>(_ rows: inout [T], _ updates: [T],
+                                               deleting deleted: Set<String>) where T.ID == String {
+        if !updates.isEmpty {
+            var indices = Dictionary(rows.indices.map { (rows[$0].id, $0) }, uniquingKeysWith: { a, _ in a })
+            for row in updates {
+                if let i = indices[row.id] {
+                    rows[i] = row
+                } else {
+                    indices[row.id] = rows.count
+                    rows.append(row)
+                }
+            }
         }
+        if !deleted.isEmpty { rows.removeAll { deleted.contains($0.id) } }
     }
 }

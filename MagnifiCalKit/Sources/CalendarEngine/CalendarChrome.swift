@@ -15,6 +15,8 @@ public enum DashDefaults {
 @MainActor
 @Observable
 public final class CalendarChrome {
+    /// Edits and registry changes invalidate menus even while the frame clock is asleep.
+    public internal(set) var contentRevision = 0
     public internal(set) var level = 0 // 0 year · 1 month · 2 week · 3 day
     public internal(set) var dashPinned = UserDefaults.standard.bool(forKey: PrefKeys.dashPinned) // ⌘B panel pin
     /// The pinned panel's PRESENTATION is active: true the instant ⌘B pins, but false only when

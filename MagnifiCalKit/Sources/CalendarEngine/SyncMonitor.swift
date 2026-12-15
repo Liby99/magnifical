@@ -13,17 +13,35 @@ import Observation
     public var lastSyncedAt: Date?
     /// A currently-running manual "Sync Now" (drives the menu's disabled/label state).
     public var isSyncing = false
+    public internal(set) var pendingUploadCount = 0
+    var externalPending = 0
+    var registryPending = 0
+    public internal(set) var externalStoreError = false
     /// Bumped every minute so views observing this object re-render their relative-time label.
     public var minuteTick = 0
 
     /// True only when this build is signed with the iCloud entitlement — otherwise sync never runs and
     /// the menu shows "local only". Mirrors CloudSync.isEntitled without importing CloudKit here.
     public let cloudEnabled: Bool
+    var account: CalendarAccount
+    public var accountMessage: String? {
+        switch account {
+        case .differentAccount: "Sync paused. Sign in to the original iCloud account to resume."
+        case .unavailable: "Couldn’t verify the iCloud account. Your edits are saved locally."
+        case .signedOut: "Signed out"
+        case .resolving: "Checking iCloud…"
+        case .connected, .localOnly: nil
+        }
+    }
+    var externalSnapshots: [ExternalCalendarSnapshot] = []
+    var removedExternalCalendars: [String: Date] = [:]
+    @ObservationIgnored var resumingExternalCalendars = Set<String>()
 
     private var ticker: Timer?
 
     public init(cloudEnabled: Bool) {
         self.cloudEnabled = cloudEnabled
+        account = cloudEnabled ? .resolving : .localOnly
         let t = UserDefaults.standard.double(forKey: Self.lastAtKey)
         if t > 0 {
             lastSyncedAt = Date(timeIntervalSince1970: t)

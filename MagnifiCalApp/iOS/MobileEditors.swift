@@ -1,0 +1,392 @@
+// Calendar forms hold on to their initial values for conflict detection.
+// No calendar writes happen until Save.
+import CalendarEngine
+import CalendarGeometry
+import CalendarRender
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MobileEntryEditor: View {
+    let engine: CalendarEngine
+    let original: CalendarEntryDraft
+    var onSave: (String) -> Void
+    @State private var draft: CalendarEntryDraft
+    @State private var error: String?
+    @State private var discarding = false
+    @State private var importing = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var focus: Bool
+
+    init(engine: CalendarEngine, entry: CalendarEntryDraft, onSave: @escaping (String) -> Void) {
+        self.engine = engine
+        original = entry
+        self.onSave = onSave
+        _draft = State(initialValue: entry)
+    }
+
+    private var title: String {
+        if original.source == nil {
+            return "New " + draft.kind.rawValue.lowercased()
+        }
+        return original.recurrence == nil ? "Edit " + draft.kind.rawValue.lowercased() : "Edit series"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if original.source == nil {
+                        Picker("Type", selection: $draft.kind) {
+                            ForEach(CalendarEntryDraft.Kind.allCases, id: \.self) { kind in
+                                Text(kind.rawValue).tag(kind)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: draft.kind) { _, kind in
+                            if kind == .timed,
+                               draft.end <= draft.start || draft.end.timeIntervalSince(draft.start) > 86400 {
+                                draft.end = draft.start.addingTimeInterval(3600)
+                            }
+                            if kind == .band {
+                                draft.end = draft.start
+                            }
+                        }
+                    }
+                    TextField("Title", text: $draft.title, axis: .vertical)
+                        .lineLimit(1 ... 4)
+                        .font(.headline)
+                        .focused($focus)
+                        .accessibilityIdentifier("entry-title")
+                    colorPicker
+                } footer: {
+                    if original.recurrence != nil {
+                        Text("Changes apply to the whole series. Dates refer to the first occurrence.")
+                    }
+                }
+                when
+                if draft.kind != .deadline {
+                    repeatSection
+                }
+                Section("Notes") {
+                    MobileNoteField(engine: engine, text: $draft.notes, importing: $importing)
+                }
+                if let message = draft.validationMessage, !draft.title.isEmpty {
+                    Section { Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if draft == original {
+                            dismiss()
+                        } else {
+                            discarding = true
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(draft.validationMessage != nil || importing)
+                        .accessibilityIdentifier("entry-save")
+                }
+            }
+            .onAppear {
+                if original.source == nil, draft.title.isEmpty {
+                    focus = true
+                }
+            }
+            .alert("Discard this draft?", isPresented: $discarding) {
+                Button("Discard changes", role: .destructive) { dismiss() }
+                Button("Keep editing", role: .cancel) {}
+            }
+            .alert("Couldn’t save", isPresented: .init(get: { error != nil }, set: {
+                if !$0 {
+                    error = nil
+                }
+            })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(error ?? "") }
+        }
+        .interactiveDismissDisabled(draft != original || importing)
+        .environment(\.timeZone, .gmt)
+        .environment(\.calendar, CalendarEntryDraft.calendar)
+    }
+
+    private var colorPicker: some View {
+        HStack(spacing: 0) {
+            ForEach(["blue", "green", "yellow", "red", "purple"], id: \.self) { name in
+                Button {
+                    draft.color = name
+                } label: {
+                    ZStack {
+                        let color = Theme(dark: scheme == .dark).eventBorder(name)
+                        Circle().fill(color).frame(width: 24, height: 24)
+                        if draft.color == name {
+                            Circle().strokeBorder(color, lineWidth: 2).frame(width: 34, height: 34)
+                            Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.black.opacity(0.8))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(name.capitalized)
+                .accessibilityAddTraits(draft.color == name ? .isSelected : [])
+            }
+        }
+    }
+
+    private var when: some View {
+        Section {
+            let start = Binding(get: { draft.start }, set: { new in
+                let duration = max(0, draft.end.timeIntervalSince(draft.start))
+                draft.start = new
+                draft.end = new.addingTimeInterval(duration)
+            })
+            if draft.kind == .band {
+                DatePicker("First day", selection: start, displayedComponents: .date)
+                DatePicker(
+                    "Last day",
+                    selection: $draft.end,
+                    in: CalendarEntryDraft.calendar.startOfDay(for: draft.start)...,
+                    displayedComponents: .date
+                )
+                Picker("Lane", selection: $draft.track) {
+                    ForEach(0 ..< 4, id: \.self) { index in
+                        let month = CalendarEntryDraft.calendar.component(.month, from: draft.start) - 1
+                        let name = engine.items.trackNames[month][index]
+                        Text(name.isEmpty ? "Lane \(index + 1)" : name).tag(index)
+                    }
+                }
+            } else {
+                DatePicker(draft.kind == .deadline ? "Due" : "Starts", selection: start)
+                if draft.kind == .timed {
+                    DatePicker("Ends", selection: $draft.end)
+                }
+                LabeledContent("Time zone", value: draft.zone.replacingOccurrences(of: "_", with: " "))
+            }
+        } footer: {
+            if draft.kind == .band {
+                Text("The last day is included.")
+            }
+        }
+    }
+
+    private var repeatSection: some View {
+        Section {
+            Picker("Repeat", selection: Binding(get: { draft.recurrence?.kind ?? "none" }, set: { kind in
+                let old = draft.recurrence
+                draft.recurrence = kind == "none" ? nil : Repeat(kind: kind, n: 1, until: old?.until,
+                                                                 days: kind == "weekdays" ? [1, 2, 3, 4, 5] : nil,
+                                                                 exdates: old?.exdates)
+            })) {
+                Text("Never").tag("none")
+                Text("Daily").tag("daily")
+                Text("Weekly").tag("weekly")
+                Text("Selected weekdays").tag("weekdays")
+                Text("Yearly").tag("yearly")
+            }
+            if let rule = draft.recurrence {
+                if rule.kind == "weekdays" {
+                    ForEach(0 ..< 7, id: \.self) { i in
+                        Toggle(
+                            WD_LONG[i],
+                            isOn: Binding(get: { draft.recurrence?.days?.contains(i) ?? false }, set: { on in
+                                var selected = Set(draft.recurrence?.days ?? [])
+                                if on {
+                                    selected.insert(i)
+                                } else {
+                                    selected.remove(i)
+                                }
+                                draft.recurrence?.days = selected.sorted()
+                            })
+                        )
+                    }
+                } else if ["weekly", "yearly"].contains(rule.kind) {
+                    let count = rule.n ?? 1
+                    let unit = rule.kind == "weekly" ? "week" : "year"
+                    Stepper("Every \(count) \(unit)\(count == 1 ? "" : "s")", value: Binding(
+                        get: { draft.recurrence?.n ?? 1 }, set: { draft.recurrence?.n = $0 }
+                    ), in: 1 ... max(52, count))
+                }
+                Toggle("End repeat", isOn: Binding(get: { draft.recurrence?.until != nil }, set: { value in
+                    let until = value ? draft.startISO : nil
+                    draft.recurrence?.until = until
+                }))
+                if rule.until != nil {
+                    DatePicker("Repeat through", selection: Binding(get: {
+                        let parts = (draft.recurrence?.until ?? "").split(separator: "-").compactMap { Int($0) }
+                        return parts.count == 3 ? DeadlineTZ.instant(parts[0], parts[1] - 1, parts[2], 0) : draft.start
+                    }, set: { date in
+                        let c = CalendarEntryDraft.calendar.dateComponents([.year, .month, .day], from: date)
+                        draft.recurrence?.until = String(
+                            format: "%04d-%02d-%02d",
+                            c.year ?? 0,
+                            c.month ?? 1,
+                            c.day ?? 1
+                        )
+                    }), in: CalendarEntryDraft.calendar.startOfDay(for: draft.start)..., displayedComponents: .date)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        do {
+            let id = try engine.saveEntry(draft, original: original)
+            dismiss()
+            onSave(id)
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct MobileNoteField: View {
+    let engine: CalendarEngine
+    @Binding var text: String
+    @Binding var importing: Bool
+    @State private var picker = false
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextEditor(text: $text)
+            .focused($focused)
+            .frame(minHeight: 134)
+            .font(.body)
+            .accessibilityLabel("Notes")
+            .accessibilityIdentifier("note-text")
+        HStack {
+            Button {
+                append("- [ ] ")
+                focused = true
+            } label: {
+                Label("To-do", systemImage: "checklist")
+            }
+            Spacer()
+            if importing {
+                ProgressView()
+            }
+            Button { picker = true } label: {
+                Label("Attach", systemImage: "paperclip")
+            }
+            .disabled(importing)
+        }
+        .buttonStyle(.borderless)
+        .frame(minHeight: 44)
+        .fileImporter(isPresented: $picker, allowedContentTypes: [.data]) { result in
+            do {
+                let url = try result.get()
+                importing = true
+                Task {
+                    defer { importing = false }
+                    do {
+                        let data = try await Task.detached(priority: .userInitiated) {
+                            let access = url.startAccessingSecurityScopedResource()
+                            defer {
+                                if access {
+                                    url.stopAccessingSecurityScopedResource()
+                                }
+                            }
+                            if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                               size > AttachmentStore.maxBytes {
+                                throw AttachmentError.tooLarge(bytes: size)
+                            }
+                            return try Data(contentsOf: url, options: .mappedIfSafe)
+                        }.value
+                        let token = try engine.attachments.importData(data, suggestedName: url.lastPathComponent)
+                        append(token.markdown + "\n")
+                    } catch { problem = error.localizedDescription }
+                }
+            } catch { problem = error.localizedDescription }
+        }
+        .alert("Couldn’t attach file", isPresented: .init(get: { problem != nil }, set: {
+            if !$0 {
+                problem = nil
+            }
+        })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(problem ?? "") }
+    }
+
+    private func append(_ line: String) {
+        text += (text.isEmpty || text.hasSuffix("\n") ? "" : "\n") + line
+    }
+}
+
+struct MobileScopeNote: Identifiable {
+    let id: String
+    let calendarID: String
+    let title: String
+    let text: String
+}
+
+struct MobileNoteEditor: View {
+    let engine: CalendarEngine
+    let note: MobileScopeNote
+    @State private var value: String
+    @State private var error: String?
+    @State private var discarding = false
+    @State private var importing = false
+    @Environment(\.dismiss) private var dismiss
+
+    init(engine: CalendarEngine, note: MobileScopeNote) {
+        self.engine = engine
+        self.note = note
+        _value = State(initialValue: note.text)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section { MobileNoteField(engine: engine, text: $value, importing: $importing) }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(note.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if value == note.text {
+                            dismiss()
+                        } else {
+                            discarding = true
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        do {
+                            try engine.saveScopeNote(
+                                key: note.id,
+                                calendarID: note.calendarID,
+                                original: note.text,
+                                text: value
+                            )
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
+                    }
+                    .disabled(importing)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("note-save")
+                }
+            }
+            .alert("Discard this note?", isPresented: $discarding) {
+                Button("Discard changes", role: .destructive) { dismiss() }
+                Button("Keep editing", role: .cancel) {}
+            }
+            .alert("Couldn’t save note", isPresented: .init(get: { error != nil }, set: {
+                if !$0 {
+                    error = nil
+                }
+            })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(error ?? "") }
+        }
+        .interactiveDismissDisabled(value != note.text || importing)
+    }
+}

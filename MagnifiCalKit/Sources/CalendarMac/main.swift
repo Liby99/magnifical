@@ -63,12 +63,17 @@ import SwiftUI
         window.contentView = hosting
         window.setContentSize(size)
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if DemoController.isBackgroundBench {
+            window.ignoresMouseEvents = true
+            window.order(.below, relativeTo: 0)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         // Bench/demo runs: float the window. Repeated launches stop winning macOS's
         // focus-stealing arbitration, and an occluded window suspends the dashboard WKWebView's
         // page ("hidden" visibilityState → no rAF), silently blanking the web-side bench stats.
-        if demo {
+        if demo, !DemoController.isBackgroundBench {
             window.level = .floating
             // Also surface over full-screen Spaces: if the user works in a fullscreen app while a
             // bench runs, the bench window would otherwise sit on another Space, OCCLUDED — which
@@ -78,7 +83,8 @@ import SwiftUI
         // CC_WINDOW=fs: a REAL full-screen Space (not a fullscreen-sized window) — full-screen
         // presentation goes through a different compositor path than windowed, and the two can
         // stall differently under identical layer trees.
-        if (ProcessInfo.processInfo.environment["CC_WINDOW"] ?? "").lowercased() == "fs" {
+        if !DemoController.isBackgroundBench,
+           (ProcessInfo.processInfo.environment["CC_WINDOW"] ?? "").lowercased() == "fs" {
             window.level = .normal
             window.collectionBehavior.insert(.fullScreenPrimary)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak window] in
@@ -268,5 +274,5 @@ let app = NSApplication.shared
 /// is nonisolated, so construct it on the main actor explicitly. We're literally on the main thread here.
 let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(MainActor.assumeIsolated { DemoController.isBackgroundBench ? .accessory : .regular })
 app.run()

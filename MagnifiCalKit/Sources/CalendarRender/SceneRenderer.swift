@@ -182,7 +182,7 @@ import SwiftUI
         guard input.z >= 0.5, input.z < 1.5, let p = input.monthPull, p.over > 4 else { return }
         let reveal = min(1, p.over / 40)
         let cx = (input.vp.w - Layout.padLeft) / 2
-        let cy = p.atTop ? max(21, Layout.topPad - 30) : min(input.vp.h - 21, input.vp.h - 34)
+        let cy = p.atTop ? max(21, input.vp.topPad - 30) : min(input.vp.h - 21, input.vp.h - 34)
         var layer = ctx
         layer.opacity = Double(reveal)
         let mName = p.atTop ? MONTH_LONG[11] : MONTH_LONG[0] // prev Dec / next Jan
@@ -211,12 +211,12 @@ import SwiftUI
             ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: w, dash: dash ? [5, 4] : []))
         }
         // rest boundaries (blue), flip thresholds (red dashed), live content edges (green)
-        hline(Layout.yearTop, .blue)
-        hline(Layout.yearTop + thr, .red, dash: true)
-        hline(vp.h - Layout.bottomPad, .blue)
-        hline(vp.h - Layout.bottomPad - thr, .red, dash: true)
-        hline(Layout.yearTop - input.scrollY, .green, w: 2) // content top
-        hline(Layout.yearTop - input.scrollY + yearContentH(), .green, w: 2) // content bottom
+        hline(input.vp.yearTop, .blue)
+        hline(input.vp.yearTop + thr, .red, dash: true)
+        hline(vp.h - vp.bottomPad, .blue)
+        hline(vp.h - vp.bottomPad - thr, .red, dash: true)
+        hline(input.vp.yearTop - input.scrollY, .green, w: 2) // content top
+        hline(input.vp.yearTop - input.scrollY + yearContentH(), .green, w: 2) // content bottom
         let over = input.scrollY < 0 ? -input.scrollY : max(0, input.scrollY - maxY)
         let hud = String(format: "scrollY %.0f   max %.0f   over %.0f   thr %.0f   armed %@",
                          input.scrollY, maxY, over, thr, (input.yearPull?.armed ?? false) ? "YES" : "no")
@@ -234,7 +234,7 @@ import SwiftUI
         let cx = (input.vp.w - Layout.padLeft) / 2
         // Hug the content edge you're pulling (top of Jan / bottom of Dec) rather than
         // floating up by the window edge — clamped so it's always fully on-screen.
-        let contentTop = Layout.yearTop - input.scrollY
+        let contentTop = input.vp.yearTop - input.scrollY
         let contentBottom = contentTop + yearContentH()
         let cy = p.atTop ? max(21, contentTop - 24) : min(input.vp.h - 21, contentBottom + 24)
         var layer = ctx
@@ -581,8 +581,9 @@ import SwiftUI
         /// year→month accordion (the header rides up with the band) and month page-turns (it
         /// carousels vertically with the outgoing/incoming bands).
         func drawPanelChrome(_ title: String, _ headline: String, left: CGFloat, width: CGFloat,
-                             topY: CGFloat = Layout.topPad, op: CGFloat) {
+                             topY: CGFloat? = nil, op: CGFloat) {
             guard op > 0.01 else { return }
+            let topY = topY ?? input.vp.topPad
             let botY = topY + Layout.monthH
             let bx = left + 25 // matches the web's --dd-pad: 25px
             let br = left + width - 18

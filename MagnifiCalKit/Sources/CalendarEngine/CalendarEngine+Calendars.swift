@@ -97,6 +97,7 @@ public extension CalendarEngine {
         if persistCurrent {
             persistNow()
         }
+        cancelPendingPersistence()
         calCountCache[registry.activeId] = liveItemCount // menu count for the calendar we're leaving
         stopCloudSync() // detach cloud from the current calendar
 
@@ -125,13 +126,17 @@ public extension CalendarEngine {
 
         // Repoint at the target calendar and load it.
         registry.setActive(id)
+        chrome.contentRevision &+= 1
         store = ItemStore(calendarId: id)
         restoreItemsFromStore()
         migrateAnchors()
 
         // Re-attach external sources for the NEW calendar (its own Apple selection, its own ICS
         // feed subscriptions, its own iCloud state).
+        icsFeedByKey.removeAll()
+        restoreExternalCalendars()
         enableCloudSyncIfEntitled()
+        refreshProviderCalendars()
         importAppleCalendar()
         importICSFeeds(urls: icsFeedURLs?() ?? []) // per-calendar feed list (see ICSFeeds in CalendarUI)
         onExternalDataChange?() // dismiss any drawer/dialog bound to a now-absent item
@@ -159,7 +164,7 @@ public extension CalendarEngine {
         let doomed = registry.activeId
         let fallback = recentCalendars.first?.id ?? list.first(where: { $0.id != doomed })!.id
         switchCalendar(to: fallback, persistCurrent: false) // stops the doomed calendar's item sync
-        CloudSync.deleteZone(calendarId: doomed) // purge its CloudKit zone (all its records)
+        if case .connected = syncMonitor.account, !cloudReadOnly { CloudSync.deleteZone(calendarId: doomed) }
         registrySync?.removeCalendar(doomed) // drop it from the synced calendar registry
         registry.remove(doomed) // registry entry + local directory
         calCountCache.removeValue(forKey: doomed)
@@ -188,7 +193,9 @@ public extension CalendarEngine {
         // registry fetch delivers one.
         let virgin = registry.activeId == CalendarRegistry.mainId
             && registry.all.map(\.id) == [CalendarRegistry.mainId]
-            && liveItemCount == 0
+            && externalSnapshots.isEmpty && liveItemCount == 0 && items.dailyNotes.isEmpty && unsent.isEmpty
+            && items.richById.isEmpty && items.trackNames == CalendarItems().trackNames
+        chrome.contentRevision &+= 1
         for m in upserts {
             registry.upsertRemote(m)
         }

@@ -16,13 +16,14 @@ extension DemoController {
         envHUD || UserDefaults.standard.bool(forKey: "cc.fpsHUD")
     }
 
-    /// Per-frame hook from the render TimelineView (one evaluation = one rendered frame). A cheap no-op
-    /// unless a bench scene is recording or the HUD is on; same-date re-evaluations dedupe.
+    /// Record distinct TimelineView callbacks. Presentation timing requires Instruments.
+    /// A cheap no-op unless a scene is recording or the HUD is on.
     public func benchTick(_ date: Date) {
         guard benchActive || Self.hudEnabled else { return }
         let t = date.timeIntervalSinceReferenceDate
         if benchActive, benchFrames.last != t {
             benchFrames.append(t)
+            motion.tick(zoom: engine?.z, animating: engine?.isAnimating ?? false)
         }
         if Self.hudEnabled, hudRing.last != t {
             hudRing.append(t)
@@ -38,7 +39,7 @@ extension DemoController {
         BenchStats.hudStats(ring: hudRing) { a, b in engine?.sleepOverlap(a, b) ?? 0 }
     }
 
-    /// YEAR-view scroll benchmark. The payload (bench/year-bands-2026.json — a real year of bands) is
+    /// YEAR-view scroll benchmark. The synthetic payload from the harness is
     /// pre-copied into the throwaway store as data.json, so the engine loads it like user data. Glide
     /// Jan→Dec→Jan with the pace-locked keyboard-scroll tween while recording per-frame timestamps, then
     /// write fps/frame-time stats to $CC_DEMO_DATADIR/bench.json for the script to print.
@@ -47,6 +48,7 @@ extension DemoController {
         try? await pause(1.2) // launch settle: store load + first layout
         engine.demoGoToYear(centerMonth: 0) // January at the top
         try? await pause(0.8)
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
@@ -56,6 +58,7 @@ extension DemoController {
         let hover = ProcessInfo.processInfo.environment["CC_BENCH_HOVER"] != nil
         var hoverStep = 0
         for target in [11, 0] { // Jan → Dec, then back to Jan
+            motion.begin(target == 11 ? "year-down" : "year-up")
             engine.demoScrollYearToMonth(target)
             while !engine.demoYearScrollSettled { // keep the render loop awake through the glide
                 engine.wake()
@@ -66,6 +69,7 @@ extension DemoController {
                 }
                 try? await pause(Self.frameStep) // ~per-frame, like a trackpad's move events
             }
+            motion.end()
             try? await pause(0.25)
         }
         RenderProf.mark("benchEnd")
@@ -81,6 +85,7 @@ extension DemoController {
         try? await pause(1.2)
         engine.demoGoToYear(centerMonth: 0)
         try? await pause(0.8)
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
@@ -93,6 +98,7 @@ extension DemoController {
         // through the SAME setYearScroll mirror a real trackpad drives, so it stays representative.
         let steps = max(2, ProcessInfo.processInfo.environment["CC_BENCH_FLING_STEPS"].flatMap { Int($0) } ?? 120)
         for (from, to) in [(CGFloat(0), maxY), (maxY, CGFloat(0))] { // fast down, fast up
+            motion.begin(to > from ? "fling-down" : "fling-up")
             engine.beginYearScrollGesture()
             for i in 0 ... steps {
                 let t = CGFloat(i) / CGFloat(steps)
@@ -104,6 +110,7 @@ extension DemoController {
                 try? await pause(0.008)
             }
             engine.endYearScrollGesture()
+            motion.end()
             try? await pause(0.25)
         }
         RenderProf.mark("benchEnd")
@@ -121,6 +128,7 @@ extension DemoController {
         engine.setView(zoom: "month", focusedMonth: 5) // June
         try? await pause(0.8)
         await benchDashSetup() // CC_BENCH_DASH / CC_BENCH_DASH_TAB: swipe with the panel out
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
@@ -154,7 +162,7 @@ extension DemoController {
                     engine.wake(); try? await pause(Self.frameStep)
                 }
             }
-            moveStart = Date.timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "month-next" : "month-previous")
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 let y = (CGFloat(from) + CGFloat(to - from) * t) * pageH
@@ -162,7 +170,7 @@ extension DemoController {
                 engine.wake()
                 try? await pause(0.008)
             }
-            benchMoves.append((moveStart, Date.timeIntervalSinceReferenceDate))
+            motion.end()
             engine.endMonthGesture()
             try? await pause(gap)
         }
@@ -198,6 +206,7 @@ extension DemoController {
         // regression: week paging with the dashboard out). Pin before recording so the pin tween
         // itself doesn't pollute the swipe stats (bench-dash-toggle measures that separately).
         await benchDashSetup() // CC_BENCH_DASH / CC_BENCH_DASH_TAB
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
@@ -211,7 +220,7 @@ extension DemoController {
         let leg = fwd + fwd.reversed().map { ($0.1, $0.0) }
         for (from, to) in leg + leg + leg {
             engine.beginWeekGesture()
-            moveStart = Date.timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "week-next" : "week-previous")
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 let x = (CGFloat(from) + CGFloat(to - from) * t) * 7 * dayW
@@ -219,7 +228,7 @@ extension DemoController {
                 engine.wake()
                 try? await pause(0.008)
             }
-            benchMoves.append((moveStart, Date.timeIntervalSinceReferenceDate))
+            motion.end()
             engine.endWeekGesture()
             try? await pause(gap)
         }
@@ -252,6 +261,7 @@ extension DemoController {
                 engine.wake(); try? await pause(Self.frameStep)
             }
         }
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
@@ -262,7 +272,7 @@ extension DemoController {
         // window spans the whole burst. Without the env: 3 settled open/close cycles (the default).
         if let period = env["CC_BENCH_DASH_PERIOD"].flatMap({ Double($0) }) {
             let toggles = max(2, env["CC_BENCH_DASH_TOGGLES"].flatMap { Int($0) } ?? 12)
-            moveStart = Date.timeIntervalSinceReferenceDate
+            motion.begin("dashboard-repeat")
             for _ in 0 ..< toggles {
                 engine.toggleDashPin()
                 let steps = max(1, Int(period / Self.frameStep))
@@ -274,11 +284,11 @@ extension DemoController {
             for _ in 0 ..< 28 {
                 engine.wake(); try? await pause(Self.frameStep)
             }
-            benchMoves.append((moveStart, Date.timeIntervalSinceReferenceDate))
+            motion.end()
         } else {
             for _ in 0 ..< 6 { // 3 full open/close cycles
                 engine.toggleDashPin()
-                moveStart = Date.timeIntervalSinceReferenceDate
+                motion.begin(engine.dashPinned ? "dashboard-open" : "dashboard-close")
                 // Keep the render loop awake through the 0.3s tween + a short settle (the wake loop
                 // is what a real ⌘B gets from the tween's own animation pump). The MOVING window
                 // records only the tween itself — deferred content that fills in on the settled
@@ -286,7 +296,7 @@ extension DemoController {
                 for _ in 0 ..< 28 {
                     engine.wake(); try? await pause(Self.frameStep)
                 }
-                benchMoves.append((moveStart, moveStart + 0.32))
+                motion.end(limit: 0.32)
                 try? await pause(0.25)
             }
         }
@@ -318,6 +328,7 @@ extension DemoController {
         for _ in 0 ..< 60 {
             engine.wake(); try? await pause(Self.frameStep)
         } // panel out + first render settled
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
@@ -327,7 +338,7 @@ extension DemoController {
         let iso = String(format: "%04d-%02d-15", engine.year, month + 1)
         let base = engine.dailyNote(iso)
         var text = base.isEmpty ? "- [ ] bench typing target" : base
-        moveStart = Date.timeIntervalSinceReferenceDate
+        motion.begin("dashboard-edit")
         for i in 0 ..< 40 {
             text += String(UnicodeScalar(97 + i % 26)!)
             engine.setDailyNote(iso, text)
@@ -335,7 +346,7 @@ extension DemoController {
                 engine.wake(); try? await pause(0.0175)
             }
         }
-        benchMoves.append((moveStart, Date.timeIntervalSinceReferenceDate))
+        motion.end()
         RenderProf.mark("benchEnd")
         benchActive = false
         engine.setDailyNote(iso, base) // leave the throwaway store's note as found
@@ -353,16 +364,17 @@ extension DemoController {
         engine.demoGoToYear(centerMonth: 6)
         engine.pinDashboard() // persisted-pin case: the panel pops as the month opens
         try? await pause(0.8)
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
         RenderProf.mark("benchBegin")
-        moveStart = Date.timeIntervalSinceReferenceDate
+        motion.begin("dashboard-zoom")
         engine.setView(zoom: "month", focusedMonth: 6) // the animated year→month zoom
         for _ in 0 ..< 70 {
             engine.wake(); try? await pause(Self.frameStep)
         }
-        benchMoves.append((moveStart, moveStart + 0.7))
+        motion.end(limit: 0.7)
         RenderProf.mark("benchEnd")
         benchActive = false
         // Cold-feed rebuild cost, measured off the animation: bump noteGen, time todoFeed.
@@ -410,9 +422,12 @@ extension DemoController {
         guard let engine else { return }
         try? await pause(1.2)
         let env = ProcessInfo.processInfo.environment
-        engine.jumpToDay(engine.year, 6, 15)
-        try? await pause(1.2) // ride out the fly-to + first panel mount
+        guard await BenchMotion.prepareDay(engine: engine, month: 6, day: 15) else {
+            print("Day swipe benchmark cancelled before recording. The selected day did not land.")
+            return
+        }
         await benchDashSetup() // CC_BENCH_DASH_TAB: swipe on the PROJ/NOTE tab too
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
@@ -423,7 +438,7 @@ extension DemoController {
         for (from, to) in legs + legs {
             let dayW = max(1, engine.daily.frac * (size.width - Layout.labelW))
             engine.beginDayGesture()
-            moveStart = Date.timeIntervalSinceReferenceDate
+            motion.begin(to > from ? "day-next" : "day-previous")
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 let x = (CGFloat(from) - 1 + CGFloat(to - from) * t) * dayW
@@ -431,7 +446,7 @@ extension DemoController {
                 engine.wake()
                 try? await pause(0.008)
             }
-            benchMoves.append((moveStart, Date.timeIntervalSinceReferenceDate))
+            motion.end()
             _ = engine.endDayGesture()
             try? await pause(gap)
         }
@@ -466,13 +481,14 @@ extension DemoController {
         case "todo": .focusDashTodo
         default: .focusDashProj
         }
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
         RenderProf.mark("benchBegin")
         let period = env["CC_BENCH_DASH_PERIOD"].flatMap { Double($0) } ?? 0.35
         let toggles = max(2, env["CC_BENCH_DASH_TOGGLES"].flatMap { Int($0) } ?? 12)
-        moveStart = Date.timeIntervalSinceReferenceDate
+        motion.begin("hotkey-repeat")
         for _ in 0 ..< toggles {
             NotificationCenter.default.post(name: name, object: nil)
             let steps = max(1, Int(period / Self.frameStep))
@@ -483,7 +499,7 @@ extension DemoController {
         for _ in 0 ..< 28 {
             engine.wake(); try? await pause(Self.frameStep)
         }
-        benchMoves.append((moveStart, Date.timeIntervalSinceReferenceDate))
+        motion.end()
         RenderProf.mark("benchEnd")
         benchActive = false
         writeBenchResults()
@@ -499,23 +515,24 @@ extension DemoController {
             engine.pinDashboard()
         }
         try? await pause(1.0)
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
         RenderProf.mark("benchBegin")
         for _ in 0 ..< 3 {
-            moveStart = Date.timeIntervalSinceReferenceDate
+            motion.begin("week-to-day")
             engine.jumpToDay(engine.year, 6, 15) // week → day
             for _ in 0 ..< 55 {
                 engine.wake(); try? await pause(Self.frameStep)
             }
-            benchMoves.append((moveStart, moveStart + 0.8))
-            moveStart = Date.timeIntervalSinceReferenceDate
+            motion.end(limit: 0.8)
+            motion.begin("day-to-week")
             engine.setView(zoom: "week") // day → week
             for _ in 0 ..< 55 {
                 engine.wake(); try? await pause(Self.frameStep)
             }
-            benchMoves.append((moveStart, moveStart + 0.8))
+            motion.end(limit: 0.8)
         }
         RenderProf.mark("benchEnd")
         benchActive = false
@@ -537,6 +554,7 @@ extension DemoController {
                 + "animDir=\(engine.daily.anim?.dir ?? 0) animP=\(engine.daily.anim?.p ?? -1) "
                 + "flip=\(engine.isDayFlipping) armed=\(engine.dayFlipArmed) level=\(engine.chrome.level)")
         }
+        motion.reset()
         benchFrames.removeAll(); benchActive = true // keep the script's bench.json contract
         snap("landed")
         let dayW = max(1, engine.daily.frac * (size.width - Layout.labelW))
@@ -583,39 +601,40 @@ extension DemoController {
             engine.pinDashboard()
         }
         try? await pause(0.9)
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
         RenderProf.mark("benchBegin")
         // Descent: year → Aug 1.
-        moveStart = Date.timeIntervalSinceReferenceDate
+        motion.begin("year-to-day")
         engine.jumpToDay(engine.year, 7, 1)
         for _ in 0 ..< 100 {
             engine.wake(); try? await pause(Self.frameStep)
         }
-        benchMoves.append((moveStart, moveStart + 1.5))
+        motion.end(limit: 1.5)
         // Day swipes: Aug 1 → Aug 15, adjacent gestures.
         for d in 1 ..< 15 {
             let dayW = max(1, engine.daily.frac * (size.width - Layout.labelW))
             engine.beginDayGesture()
-            moveStart = Date.timeIntervalSinceReferenceDate
+            motion.begin("day-next")
             for i in 0 ... 12 {
                 let t = easeOutQuad(CGFloat(i) / 12)
                 engine.setDayProgress((CGFloat(d) - 1 + t) * dayW)
                 engine.wake()
                 try? await pause(0.008)
             }
-            benchMoves.append((moveStart, Date.timeIntervalSinceReferenceDate))
+            motion.end()
             _ = engine.endDayGesture()
             try? await pause(0.06)
         }
         // Zoom out: day → year.
-        moveStart = Date.timeIntervalSinceReferenceDate
+        motion.begin("day-to-year")
         engine.setView(zoom: "year")
         for _ in 0 ..< 90 {
             engine.wake(); try? await pause(Self.frameStep)
         }
-        benchMoves.append((moveStart, moveStart + 1.4))
+        motion.end(limit: 1.4)
         RenderProf.mark("benchEnd")
         benchActive = false
         writeBenchResults()
@@ -634,16 +653,17 @@ extension DemoController {
             engine.pinDashboard()
         }
         try? await pause(0.8)
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
         RenderProf.mark("benchBegin")
-        moveStart = Date.timeIntervalSinceReferenceDate
+        motion.begin("year-to-day")
         engine.jumpToDay(engine.year, month, c.day ?? 15)
         for _ in 0 ..< 110 {
             engine.wake(); try? await pause(Self.frameStep)
         } // the whole descent
-        benchMoves.append((moveStart, moveStart + 1.6))
+        motion.end(limit: 1.6)
         RenderProf.mark("benchEnd")
         benchActive = false
         writeBenchResults()
@@ -653,34 +673,19 @@ extension DemoController {
     /// path (`demoMagnify` → onMagnify), ×3 cycles. Crosses every zoom seam — including z=1.5, where
     /// the sticker Canvas fast path hands plain stickers back to SwiftUI views (month→week) — so a
     /// promotion hitch there shows up as a mid-gesture stall. Pinch is anchored mid-window over July.
-    func sceneBenchPinchZoom() async {
+    func sceneBenchPinchZoom(interrupt: Bool = false) async {
         guard let engine else { return }
         try? await pause(1.2)
         engine.demoGoToYear(centerMonth: 6) // July centered — the dense month under the pinch anchor
         try? await pause(0.8)
         await benchDashSetup() // CC_BENCH_DASH: cross every zoom seam with the panel out
+        motion.reset()
         benchFrames.removeAll()
         RenderProf.reset()
         benchActive = true
         RenderProf.mark("benchBegin")
-        let pt = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-        // A full single-level pinch accumulates ≈0.7 of magnification (see demoMagnify); three levels
-        // over `steps` frames ≈ a brisk ~1s continuous gesture at 120Hz.
-        let steps = 90
-        for _ in 0 ..< 3 {
-            for zoomIn in [true, false] {
-                engine.demoMagnify(delta: 0, atView: pt, began: true, ended: false)
-                moveStart = Date.timeIntervalSinceReferenceDate
-                for _ in 1 ... steps {
-                    let d: CGFloat = (zoomIn ? 1 : -1) * (0.7 * 3 / CGFloat(steps))
-                    engine.demoMagnify(delta: d, atView: pt, began: false, ended: false)
-                    engine.wake()
-                    try? await pause(0.008)
-                }
-                benchMoves.append((moveStart, Date.timeIntervalSinceReferenceDate))
-                engine.demoMagnify(delta: 0, atView: pt, began: false, ended: true)
-                try? await pause(0.35) // let the level-snap settle before reversing
-            }
+        await motion.runPinch(engine: engine, size: size, interrupt: interrupt) { delay in
+            try? await self.pause(delay)
         }
         RenderProf.mark("benchEnd")
         benchActive = false
@@ -711,7 +716,18 @@ extension DemoController {
     private func writeBenchResults() {
         CCTrace.dumpNow("bench-scene-end")
         guard let dir = ProcessInfo.processInfo.environment["CC_DEMO_DATADIR"], !dir.isEmpty,
-              var out = BenchStats.results(frames: benchFrames, moves: benchMoves) else { return }
+              var out = BenchStats.results(frames: benchFrames, moves: motion.moves) else { return }
+        let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.title == "MagnifiCal" })
+        let hz = window?.screen?.maximumFramesPerSecond ?? NSScreen.main?.maximumFramesPerSecond ?? 60
+        out["scene"] = CalendarEngine.demoScene
+        out["size_points"] = [Int(size.width), Int(size.height)]
+        out["environment"] = Self.isBackgroundBench ? "mac-background" : "mac-window"
+        out["visible_at_end"] = window?.occlusionState.contains(.visible) ?? false
+        let budget = 1000 / Double(hz > 0 ? hz : 60)
+        out["budget_ms"] = (budget * 100).rounded() / 100
+        out["motion"] = motion.results(budgetMs: budget) { [weak engine] start, end in
+            engine?.sleepOverlap(start, end) ?? 0
+        }
         // Per-layer CPU attribution (CC_PROF=1): each draw layer's [samples, avg-ms, total-ms, peak-ms].
         // NB: main-thread CPU only — glass GPU compositing is invisible here (see RenderProfiler).
         let layers = RenderProf.summary()
@@ -719,7 +735,7 @@ extension DemoController {
             out["layers_ms"] = layers
         }
         if let data = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]) {
-            try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("bench.json"))
+            try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("bench.json"), options: .atomic)
         }
     }
 }

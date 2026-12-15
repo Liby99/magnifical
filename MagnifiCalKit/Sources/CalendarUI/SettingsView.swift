@@ -3,7 +3,7 @@
 // Three tabs:
 //  • Account    — iCloud connectivity (real status, read from the CloudKit layer); a live
 //                 macOS Apple Calendar connection (EventKit) with a per-calendar checklist; and a
-//                 Google Calendar row that's a visual mockup for now.
+//                 direct Google or Microsoft connection alongside read-only subscriptions.
 //  • Appearance — Light / Dark / Automatic, applied live and persisted (see AppSettings.swift).
 //  • Notifications — per-kind local-notification schedules (see NotifyPlan.swift +
 //                 NotificationScheduler.swift in CalendarEngine); authorization status + defaults.
@@ -15,6 +15,7 @@
 
 import CalendarEngine
 import CalendarGeometry
+import CalendarRender
 import SwiftUI
 
 public struct SettingsView: View {
@@ -41,6 +42,7 @@ public struct SettingsView: View {
 // ── Account ───────────────────────────────────────────────────────────────────────
 
 private struct AccountTab: View {
+    @State private var showProviderAccounts = false
     @State private var iCloud: ICloudStatus? // nil = still probing
     // The ACTIVE MagnifiCal calendar, tracked LIVE via UserDefaults (the engine writes it on every
     // switch): import settings below are scoped to THIS calendar, and the whole import block
@@ -70,6 +72,18 @@ private struct AccountTab: View {
                 .padding(.vertical, 2)
             }
             Section {
+                Button {
+                    showProviderAccounts = true
+                } label: {
+                    Label("Manage calendar accounts…", systemImage: "person.crop.circle.badge.plus")
+                }
+                .disabled(CalendarEngine.mainInstance == nil)
+                Text("Connect Google or Microsoft to show calendars and create, edit or delete events.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                sectionHeader("Google and Microsoft", calName)
+            }
+            Section {
                 AppleCalendarRows(calId: activeCalId)
             } header: {
                 sectionHeader("macOS Apple Calendar", calName)
@@ -80,7 +94,7 @@ private struct AccountTab: View {
                                 example: "https://calendar.google.com/…/basic.ics",
                                 helpTopic: "google-secret-address")
             } header: {
-                sectionHeader("Google Calendar", calName)
+                sectionHeader("Google Calendar · Read-only feed", calName)
             }
             // Google's subscribed feeds — a headerless list right under its section (its wash
             // separates it from the form; Outlook's feeds live under the Outlook section below).
@@ -93,7 +107,7 @@ private struct AccountTab: View {
                                 example: "https://outlook.live.com/owa/calendar/…/calendar.ics",
                                 helpTopic: "outlook-published-address")
             } header: {
-                sectionHeader("Outlook Calendar", calName)
+                sectionHeader("Outlook Calendar · Read-only feed", calName)
             }
             Section {
                 CalendarFeedList(calId: activeCalId, outlook: true)
@@ -101,6 +115,11 @@ private struct AccountTab: View {
         }
         .formStyle(.grouped)
         .task { iCloud = await CalendarEngine.iCloudStatus() }
+        .sheet(isPresented: $showProviderAccounts) {
+            if let engine = CalendarEngine.mainInstance {
+                ProviderCalendarsView(engine: engine)
+            }
+        }
         .id(activeCalId) // switch → rebuild the import rows against the new calendar's keys
     }
 

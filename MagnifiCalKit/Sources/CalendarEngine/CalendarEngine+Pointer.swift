@@ -229,14 +229,14 @@ extension CalendarEngine {
                 tweenZ(to: 1)
             }
         case 1:
-            if Layout.weekDaysVisible < 7 {
+            if viewport.weekDaysVisible < 7 {
                 // Partial window (phone): center the window on the TAPPED day column (not its
                 // whole week), clamped to the month-bounded travel range (see weekBounds).
                 let dayW = monthDayW(viewport, pin: dashPin, frac: dashMonthFrac)
                 let slot = ((p.x - Layout.labelW + monthQX) / dayW).rounded(.down)
                     + CGFloat(firstDOW(year, focus))
                 let b = weekBounds
-                week = clamp((slot + 0.5 - Layout.weekDaysVisible / 2).rounded() / 7, b.min, b.max)
+                week = clamp((slot + 0.5 - viewport.weekDaysVisible / 2).rounded() / 7, b.min, b.max)
                 captureZoomAnchor(pointerY: p.y)
                 tweenZ(to: 2)
             } else if let w = weekAtPointInMonth(p.x, g) {

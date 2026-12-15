@@ -3,6 +3,7 @@
 // single-file migration picks up on load. The phone app calls this in init() BEFORE the
 // engine is constructed (staging after the store loads would be too late).
 
+import CalendarGeometry
 import Foundation
 
 public enum BenchStaging {
@@ -11,5 +12,74 @@ public enum BenchStaging {
         try? fm.removeItem(at: dir)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         try fm.copyItem(at: fixture, to: dir.appendingPathComponent("data.json"))
+    }
+}
+
+extension BenchStaging {
+    /// Reproducible, public-safe workloads. Only built on an explicit demo launch.
+    public static func synthetic(_ spec: String, year: Int) throws -> PersistedState {
+        var state = PersistedState(events: [], bands: [], deadlines: [])
+        guard spec != "empty" else { return state }
+        if spec == "bands" {
+            state.bands = try synthetic("display", year: year).bands
+            return state
+        }
+        guard ["display", "dense", "todos"].contains(spec) else { throw CocoaError(.fileReadUnknown) }
+        let dense = spec == "dense"
+        let titles = ["Design review", "Writing", "Planning", "Studio", "Lunch", "Office hours", "Lab meeting"]
+        let colors = ["green", "blue", "purple", "yellow", "red"]
+        let plans = ["Workshop", "Field trip", "Conference", "Retreat"]
+        for m in 0 ..< 12 {
+            let count = daysInMonth(year, m)
+            for d in 1 ... count {
+                for n in 0 ..< (dense ? 9 : 2) {
+                    let i = state.events.count
+                    let hour = CGFloat(8 + (n * 5 + d) % 11) + CGFloat(i % 4) / 4
+                    state.events.append(TimedEvent(id: "sample-t-\(i)", year: year, month: m, day: d,
+                                                   startHour: hour, endHour: hour + (i % 3 == 0 ? 1.5 : 0.75),
+                                                   title: titles[i % titles.count], color: colors[i % colors.count],
+                                                   anchorTz: "America/New_York"))
+                }
+                if d % (dense ? 7 : 14) == 0 {
+                    state.deadlines.append(Deadline(id: "sample-d-\(m)-\(d)", year: year, month: m, day: d,
+                                                    hour: 17, title: "Submit draft", color: "red",
+                                                    anchorTz: "America/New_York"))
+                }
+            }
+            for track in 0 ..< 4 {
+                for day in stride(from: 1 + (track + m) % 3, through: count, by: dense ? 3 : 13) {
+                    state.bands.append(BandEvent(id: "sample-b-\(m)-\(track)-\(day)", year: year,
+                                                 month: m, track: track, startDay: day, endDay: min(
+                                                     count,
+                                                     day + (dense ? 1 : 4)
+                                                 ),
+                                                 title: plans[track], color: colors[(m + track) % colors.count]))
+                }
+            }
+        }
+        var notes: [String: String] = [:]
+        for m in 1 ... 12 {
+            notes[String(format: "%04d-%02d-15", year, m)] = "## Planning\n- [ ] Check dates for the workshop"
+        }
+        if spec == "todos" {
+            for day in 1 ... 25 {
+                notes[String(format: "%04d-07-%02d", year, day)] = (1 ... 20).map {
+                    "- [ ] Review draft \(day)-\($0) #proj-studio"
+                }.joined(separator: "\n")
+            }
+        }
+        state.dailyNotes = notes
+        return state
+    }
+
+    public static func stageSynthetic(_ spec: String, into dir: URL) throws {
+        let state = try synthetic(spec, year: Calendar(identifier: .gregorian).component(.year, from: Date()))
+        let data = try JSONEncoder().encode(state)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dir.path) {
+            try fm.removeItem(at: dir)
+        }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try data.write(to: dir.appendingPathComponent("data.json"), options: .atomic)
     }
 }

@@ -44,4 +44,16 @@ final class GoToCurrentTests: XCTestCase {
         XCTAssertEqual(e.focus, today.m)
         XCTAssertEqual(e.chrome.level, 0)
     }
+
+    func testGoToCurrentYearPreservesCenteredPhoneQuarter() {
+        let oldWidth = Layout.yearMinDayW
+        defer { Layout.yearMinDayW = oldWidth }
+        Layout.yearMinDayW = 45
+        let e = CalendarEngine()
+        e.setViewport(CGSize(width: 390, height: 844))
+        e.monthQX = 132
+        e.goToCurrent("year")
+        let offset = (CGFloat(today.d) - 0.5) * yearDayW(e.viewport) - (e.viewport.w - Layout.labelW) / 2
+        XCTAssertEqual(e.yearQX[today.m / 3], max(0, min(offset, yearQuarterMaxX(e.viewport))), accuracy: 0.01)
+    }
 }

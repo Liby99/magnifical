@@ -123,7 +123,7 @@ extension CalendarEngine {
 
     /// Read-only imported id namespaces: "apple-" (EventKit) and "gcal-" (ICS feed subscriptions).
     static func hasImportedPrefix(_ id: String) -> Bool {
-        id.hasPrefix("apple-") || id.hasPrefix("gcal-")
+        id.hasPrefix("apple-") || id.hasPrefix("gcal-") || id.hasPrefix("external-")
     }
 
     /// ── Overlay keying for imported events ─────────────────────────────────────────────────────

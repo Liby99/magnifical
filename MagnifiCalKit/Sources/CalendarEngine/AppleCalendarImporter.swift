@@ -72,7 +72,7 @@ public struct FetchedAppleEvent: Sendable {
 
 @MainActor
 public final class AppleCalendarImporter {
-    private let store = EKEventStore()
+    private lazy var store = EKEventStore()
     public init() {}
 
     public enum Access { case authorized, denied, notDetermined }

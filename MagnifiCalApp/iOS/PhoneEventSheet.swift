@@ -1,11 +1,5 @@
-// Read-only detail sheet for a tapped item — the iPhone's stand-in for the Mac's edit drawer.
-// Resolves the tapped BOX id against the display arrays (so recurrence ghosts and promoted
-// bars show their occurrence's dates) and reads notes/tags/repeat through the source/overlay
-// id, exactly like the drawer does. Content mirrors the drawer's inventory: kind + title,
-// full date/time (with the anchor-timezone sublabel), repeat rule, tags, provenance badges,
-// and the note rendered as NATIVE selectable markdown (see PhoneMarkdown). Strictly
-// read-only: no engine mutation besides selection.
-
+// A selected occurrence displays its own date. Editing a series uses the base
+// record and deletion offers the same occurrence scopes as the Mac.
 import CalendarEngine
 import CalendarGeometry
 import CalendarRender
@@ -15,9 +9,18 @@ struct PhoneEventSheet: View {
     let engine: CalendarEngine
     let boxId: String
     let theme: Theme
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing: CalendarEntryDraft?
+    @State private var removing: CalendarEntryDraft?
+    @State private var problem: String?
+    @State private var hasSaved = false
+    @State private var providerEditor = false
 
     var body: some View {
+        let _ = engine.noteEdits.gen
+        let _ = engine.chrome.contentRevision
         let d = details()
+        let local = engine.entryDraft(for: boxId)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 // ── Header: color dot, kind, title ──
@@ -28,6 +31,21 @@ struct PhoneEventSheet: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .kerning(0.8)
+                        Spacer()
+                        if let local {
+                            Button(local.recurrence == nil ? "Edit" : "Edit series") { editing = local }
+                                .buttonStyle(.bordered)
+                                .accessibilityIdentifier("entry-edit")
+                        }
+                        if engine.isProviderEvent(boxId) {
+                            Button("Edit original") { providerEditor = true }
+                                .buttonStyle(.bordered)
+                                .accessibilityIdentifier("edit-original")
+                        }
+                        Button("Done", systemImage: "checkmark") { dismiss() }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("entry-done")
                     }
                     Text(d.title.isEmpty ? "(untitled)" : d.title)
                         .font(.title3.weight(.semibold))
@@ -63,16 +81,79 @@ struct PhoneEventSheet: View {
                     PhoneMarkdown(text: d.notes, accent: theme.eventBorder(d.color), theme: theme,
                                   attachments: engine.attachments)
                 }
+                if let local {
+                    Divider()
+                    Button(role: .destructive) { removing = local } label: {
+                        Label("Delete", systemImage: "trash")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .accessibilityIdentifier("entry-delete")
+                    .confirmationDialog("Delete “" + d.title + "”?", isPresented: .init(
+                        get: { removing != nil }, set: {
+                            if !$0 {
+                                removing = nil
+                            }
+                        }
+                    ), titleVisibility: .visible, presenting: removing) { entry in
+                        let target = engine.deleteTarget(for: boxId)
+                        if target.recurring {
+                            Button("Only this occurrence", role: .destructive) {
+                                remove(entry) { engine.deleteOccurrence(target.id, target.occKey) }
+                            }
+                            if !target.atBase {
+                                Button("This and future occurrences", role: .destructive) {
+                                    remove(entry) { engine.deleteFuture(target.id, target.occKey) }
+                                }
+                            }
+                        }
+                        Button(target.recurring ? "Delete entire series" : "Delete event", role: .destructive) {
+                            remove(entry) { engine.remove(target.id) }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    }
+                }
                 Spacer(minLength: 8)
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .sheet(isPresented: $providerEditor, onDismiss: {
+            if !engine.itemExists(sourceId(of: boxId)) { dismiss() }
+        }) {
+            ProviderEventEditor(engine: engine, boxID: sourceId(of: boxId))
+        }
+        .sheet(item: $editing, onDismiss: {
+            if hasSaved {
+                dismiss()
+            }
+        }) { original in
+            MobileEntryEditor(engine: engine, entry: original) { id in
+                hasSaved = true
+                engine.revealAndSelect(id: id)
+            }
+        }
+        .alert("Couldn’t delete", isPresented: .init(get: { problem != nil }, set: {
+            if !$0 {
+                problem = nil
+            }
+        })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(problem ?? "") }
         .presentationDetents([.medium, .large]) // large: long notes get the full screen
         .presentationDragIndicator(.visible)
         // Keep the (lifted) calendar behind the medium sheet live — the selected event stays
         // visible and highlighted up top, and taps there still work.
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+    }
+
+    private func remove(_ entry: CalendarEntryDraft, action: () -> Void) {
+        guard engine.entryDraft(for: boxId) == entry else {
+            problem = "The item changed. Reopen it to review the latest version."
+            return
+        }
+        engine.undoableEdit(action)
+        engine.flushPendingEdits()
+        dismiss()
     }
 
     private func row(icon: String, _ text: String) -> some View {
@@ -120,7 +201,7 @@ struct PhoneEventSheet: View {
             d.title = b.title; d.color = b.color
             d.when = b.startDay == b.endDay
                 ? fullDate(b.year, b.month, b.startDay)
-                : "\(MONTH_LONG[b.month]) \(b.startDay) – \(b.endDay), \(b.year)"
+                : fullDate(b.year, b.month, b.startDay) + " – " + fullDate(b.year, b.month, b.endDay)
         } else if let dl = engine.viewDeadlines().first(where: { $0.id == boxId }) {
             d.kind = "Deadline"
             d.title = dl.title; d.color = dl.color
@@ -131,7 +212,7 @@ struct PhoneEventSheet: View {
         // Provenance from the display badges (imported / AI-created / recurrence ghost).
         let badges = engine.viewEventBadges()[boxId] ?? engine.viewBandBadges()[boxId] ?? []
         if badges.contains(.imported) {
-            d.provenance = "Imported from an external calendar"
+            d.provenance = engine.importedProvenance(boxId)?.label ?? "External calendar"
             d.provenanceIcon = "square.and.arrow.down"
         } else if badges.contains(.ai) {
             d.provenance = "Created by the AI assistant"
@@ -141,7 +222,10 @@ struct PhoneEventSheet: View {
     }
 
     private func fullDate(_ y: Int, _ m: Int, _ day: Int) -> String {
-        "\(WD_LONG[dayOfWeek(y, m, day)]), \(MONTH_LONG[m]) \(day), \(y)"
+        let instant = DeadlineTZ.instant(y, m, day, 0)
+        var style = Date.FormatStyle().year().month(.wide).day().weekday(.wide)
+        style.timeZone = .gmt
+        return instant.formatted(style)
     }
 
     /// Human description of a Repeat rule ("Repeats weekly until Sep 30, 2026").
@@ -152,7 +236,8 @@ struct PhoneEventSheet: View {
         case "daily": s = n == 1 ? "Repeats daily" : "Repeats every \(n) days"
         case "weekly": s = n == 1 ? "Repeats weekly" : "Repeats every \(n) weeks"
         case "weekdays":
-            let names = (r.days ?? []).sorted().map { String(WD_LONG[$0].prefix(3)) }
+            let names = (r.days ?? []).filter { WD_LONG.indices.contains($0) }.sorted()
+                .map { String(WD_LONG[$0].prefix(3)) }
             s = names.isEmpty ? "Repeats on weekdays" : "Repeats \(names.joined(separator: ", "))"
         case "yearly": s = n == 1 ? "Repeats yearly" : "Repeats every \(n) years"
         default: s = "Repeats \(r.kind)"

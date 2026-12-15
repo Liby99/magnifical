@@ -405,6 +405,7 @@ struct EventDrawer: View {
     var demoRepeatFeed: Repeat?
 
     @FocusState private var fieldFocus: DrawerField? // the keyboard-focused drawer control (mirrors ui.drawerFocus)
+    @State private var showProviderEditor = false
     @State private var kind: ItemKind2 = .timed
     @State private var title = ""
     @State private var titleOriginal = "" // title at edit-start — restored if left blank
@@ -1047,7 +1048,15 @@ struct EventDrawer: View {
             Spacer(minLength: 6)
             // Reveal the event back in its source calendar (Calendar.app deep link / Google
             // Calendar web link) — only when we can still derive the original's identity.
-            if let prov, let url = prov.editURL {
+            if engine.isProviderEvent(id) {
+                Button { showProviderEditor = true } label: {
+                    Label("Edit original", systemImage: "pencil")
+                }
+                .help(prov?.editHelp ?? "Check access to this calendar")
+                .sheet(isPresented: $showProviderEditor, onDismiss: { load() }) {
+                    ProviderEventEditor(engine: engine, boxID: sourceId(of: id))
+                }
+            } else if let prov, let url = prov.editURL {
                 Button { NSWorkspace.shared.open(url) } label: {
                     Label("Edit original", systemImage: "arrow.up.forward.app")
                 }

@@ -69,6 +69,11 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
     /// here; switching calendars tears this down and starts a new CloudSync for the new zone.
     private let zoneID: CKRecordZone.ID
     private var syncEngine: CKSyncEngine!
+    private var starting = false
+    private var inFlight: [String: UploadIntent] = [:]
+    private let mirrorUploads = FileManager.default.temporaryDirectory
+        .appendingPathComponent("calendar-upload-" + UUID().uuidString, isDirectory: true)
+
     /// Read-only mode (the iPhone viewer): fetch + apply remote changes, but NEVER send — no
     /// initial full push, no onLocalChange wiring, and nextRecordZoneChangeBatch returns nil so
     /// nothing can reach the server even if a change were enqueued somehow.
@@ -113,7 +118,11 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
     /// Reading it via SecTask is crash-safe (unlike constructing a CKContainer for a
     /// container the process isn't entitled to, which throws an uncatchable exception).
     static var isEntitled: Bool {
-        #if os(iOS)
+        #if targetEnvironment(simulator)
+            // Unsigned simulator builds cannot initialize CKContainer. Opt into
+            // live development sync explicitly with an entitled simulator build.
+            return ProcessInfo.processInfo.environment["CC_SIMULATOR_CLOUD"] == "1"
+        #elseif os(iOS)
             // iOS apps are always signed with their entitlements (a real build carries the
             // iCloud container), and SecTaskCreateFromSelf is macOS-only. So on iOS, sync is on.
             return true
@@ -142,15 +151,11 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
 
     /// ── Lifecycle ─────────────────────────────────────────────────────────────────
     func startIfAccountAvailable() async {
-        let status = await (try? container.accountStatus()) ?? .couldNotDetermine
-        guard status == .available else { // signed out → stay local, retry on account change
-            cloudLog
-                .error(
-                    "CloudSync[\(self.zoneID.zoneName, privacy: .public)] NOT starting: account status \(status.rawValue) (1=available)"
-                )
-            return
-        }
-        guard let engine else { return } // engine gone → nothing to sync
+        guard !starting, syncEngine == nil, engine != nil else { return }
+        starting = true
+        defer { starting = false }
+        guard let engine, await engine.cloudSession.confirm(for: engine, container: container),
+              self.engine === engine, engine.cloud === self else { return }
         loadRecordCache()
 
         let savedState = loadState()
@@ -165,7 +170,6 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
                 "CloudSync[\(self.zoneID.zoneName, privacy: .public)] started (readOnly \(self.readOnly), freshState \(savedState == nil))"
             )
 
-        engine.beginSyncTracking()
         if !readOnly {
             engine.onLocalChange = { [weak self] upserts, deletes in
                 self?.localChanged(upserts: upserts, deletes: deletes)
@@ -177,8 +181,17 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         // fresh second device this set is small/empty and the initial fetch fills it in.
         // Read-only: never — the phone contributes nothing; the Mac creates the zone.
         if savedState == nil, !readOnly {
-            enqueueFullPush(engine)
+            #if os(iOS)
+                // Existing phones can hold a stale, viewer-era mirror. Only edits
+                // made on this device should ever be offered to the server.
+                syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+            #else
+                enqueueFullPush(engine)
+            #endif
         }
+        engine.replayUploads()
+        if !readOnly { localChanged(upserts: engine.externalMirrors.pending, deletes: []) }
+        syncNow()
     }
 
     /// Enqueue the zone + EVERY local record — the first-run offer. Also the recovery path when
@@ -202,7 +215,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         // unresolvable prefix has nothing to upload).
         let fileIDs = CalendarEngine.attachmentIds(in: snap)
             .compactMap { engine.attachments.resolveHash(forId: $0).map { Self.filePrefix + $0 } }
-        let ids = snap.events.map(\.id) + snap.bands.map(\.id) + snap.deadlines.map(\.id)
+        let ids = engine.externalMirrors.names + snap.events.map(\.id) + snap.bands.map(\.id) + snap.deadlines.map(\.id)
             + overlayIDs + noteIDs + fileIDs + [CalendarEngine.trackNamesRecordID]
         syncEngine.state.add(pendingRecordZoneChanges: ids.map { .saveRecord(recordID(for: $0)) })
         cloudLog.notice("CloudSync[\(self.zoneID.zoneName, privacy: .public)] full push enqueued: \(ids.count) records")
@@ -243,7 +256,11 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
     /// changes then flushes any pending local ones. No-op until the engine has started. The monitor's
     /// `lastSyncedAt` is stamped by the `didFetchChanges`/`didSendChanges` delegate events, not here.
     func syncNow() {
-        guard let syncEngine else { engine?.syncMonitor.isSyncing = false; return }
+        guard let syncEngine else {
+            engine?.syncMonitor.isSyncing = false
+            Task { [weak self] in await self?.startIfAccountAvailable() }
+            return
+        }
         Task { [weak self, readOnly] in
             do {
                 try await syncEngine.fetchChanges()
@@ -253,6 +270,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
                         "CloudSync[\(self?.zoneID.zoneName ?? "?", privacy: .public)] fetch FAILED: \(String(describing: error), privacy: .public)"
                     )
             }
+            guard self?.syncEngine === syncEngine else { return }
             if !readOnly {
                 do {
                     try await syncEngine.sendChanges()
@@ -276,6 +294,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         engine?.onLocalChange = nil
         engine = nil
         syncEngine = nil
+        try? FileManager.default.removeItem(at: mirrorUploads)
     }
 
     /// CKSyncEngine already syncs on push, but pushes aren't always delivered (no APNs, backgrounded,
@@ -305,13 +324,17 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         for id in deletes {
             knownRecords[id] = nil
         }
+        // Latest intent wins, including undo of a deletion before the next send.
+        let obsolete: [CKSyncEngine.PendingRecordZoneChange] =
+            upserts.map { .deleteRecord(recordID(for: $0)) } + deletes.map { .saveRecord(recordID(for: $0)) }
+        syncEngine.state.remove(pendingRecordZoneChanges: obsolete)
         syncEngine.state.add(pendingRecordZoneChanges: pending)
     }
 
     func nextRecordZoneChangeBatch(
         _ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
-        if readOnly {
+        if readOnly || self.syncEngine !== syncEngine || engine?.cloudAccountScope == nil {
             return nil
         } // hard block: a read-only client sends NOTHING
         let scope = context.options.scope
@@ -353,6 +376,13 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
                 records[id] = materialize(id, from: snap)
             }
         }
+        for change in pending {
+            switch change {
+            case let .saveRecord(id), let .deleteRecord(id):
+                if id.zoneID == zoneID { inFlight[id.recordName] = engine.unsent[id.recordName] }
+            @unknown default: break
+            }
+        }
         let resolved = records // immutable capture for the off-actor provider closure
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { recordID in
             resolved[recordID]
@@ -371,6 +401,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
     }
 
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        guard self.syncEngine === syncEngine, engine != nil else { return }
         switch event {
         case let .stateUpdate(e):
             saveState(e.stateSerialization)
@@ -404,9 +435,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
     private func handleAccountChange(_ e: CKSyncEngine.Event.AccountChange) {
         switch e.changeType {
         case .signOut, .switchAccounts:
-            // Another user's data must not linger; drop local sync state + record cache.
-            engine?.saveSyncState(nil)
-            knownRecords.removeAll(); saveRecordCache()
+            engine?.accountDidChange()
         case .signIn:
             break
         @unknown default:
@@ -424,6 +453,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         var dailyNotes: [String: String] = [:]
         var trackNames: [[String]]? = nil
         var attachmentsArrived = 0
+        var displayChanged = false
         // LOCAL WINS: any record with a pending (un-pushed) local change is NEWER here than on the
         // server — applying the fetched copy would revert the user's edit under their cursor (the
         // "rename keeps reverting" bug: the echo landed inside commitTxn's 0.6s window, turned the
@@ -431,23 +461,28 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         // — including their knownRecords tag, so our eventual push conflicts (serverRecordChanged)
         // and re-pushes the local copy over the server's. Display NEVER waits on, nor is dictated
         // by, the cloud; the server converges to us.
-        let locallyDirty = Set((syncEngine?.state.pendingRecordZoneChanges ?? []).map { change -> String in
+        engine?.flushPendingEdits()
+        var locallyDirty = Set((syncEngine?.state.pendingRecordZoneChanges ?? []).map { change -> String in
             switch change {
             case let .saveRecord(id), let .deleteRecord(id): id.recordName
             @unknown default: ""
             }
         })
+        if let engine { locallyDirty.formUnion(engine.unsent.keys) }
         // ZONE FILTER: a CKSyncEngine fetches the WHOLE private database, but this CloudSync owns
         // exactly ONE calendar zone. Without the filter, records living in OTHER zones (another
         // calendar, or a legacy/migration leftover) merged into this calendar on every fetch —
         // and since deletes target THIS zone (recordID(for:)), the server answered unknownItem
         // and the ghosts resurrected on the next fetch, forever.
         for m in modifications where m.record.recordID.zoneID == zoneID
-            && !locallyDirty.contains(m.record.recordID.recordName) {
+            && (!locallyDirty.contains(m.record.recordID.recordName)
+                || m.record.recordType == ExternalMirrorAsset.type) {
             let r = m.record
             let name = r.recordID.recordName
             knownRecords[name] = r
             switch r.recordType {
+            case ExternalMirrorAsset.type:
+                if receiveMirror(r) { displayChanged = true }
             case "TimedEvent": if let v = decodeEvent(r) {
                     events.append(v); rich[name] = readRich(r)
                 }
@@ -489,7 +524,16 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         // A deleted NoteFile record means THAT CALENDAR stopped referencing the blob — the
         // LOCAL blob is never deleted from the cloud side (the P3 sweep is the only local-
         // space authority), and file- names must not reach applyRemote as item ids.
-        let deletedIDs = deletedNames.filter { !$0.hasPrefix(Self.filePrefix) }
+        for name in deletedNames where name.hasPrefix(ExternalMirrorRecord.prefix) {
+            if let removed = engine?.externalMirrors.remove(String(name.dropFirst(ExternalMirrorRecord.prefix.count))) {
+                engine?.externalMirrors.acknowledge(name, revision: removed.revision)
+                displayChanged = true
+            }
+        }
+        if displayChanged { engine?.externalCopiesChanged() }
+        let deletedIDs = deletedNames.filter {
+            !$0.hasPrefix(Self.filePrefix) && !$0.hasPrefix(ExternalMirrorRecord.prefix)
+        }
         saveRecordCache()
         if !events.isEmpty || !bands.isEmpty || !deadlines.isEmpty || trackNames != nil || !deletedIDs.isEmpty
             || !rich.isEmpty || !dailyNotes.isEmpty {
@@ -503,14 +547,59 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         }
     }
 
+    /// A refresh can race a removal or a more recent fetch from another
+    /// authorized device. Compare the payloads before deciding which to send.
+    private func receiveMirror(_ record: CKRecord) -> Bool {
+        guard let engine, let value = ExternalMirrorAsset.decode(record) else {
+            self.engine?.syncMonitor.externalStoreError = true
+            return false
+        }
+        let changed = engine.externalMirrors.receive(value)
+        engine.syncMonitor.externalPending = engine.externalMirrors.pending.count
+        if !readOnly {
+            let edit = CKSyncEngine.PendingRecordZoneChange.saveRecord(record.recordID)
+            if engine.externalMirrors.pending.contains(value.name) {
+                syncEngine.state.add(pendingRecordZoneChanges: [edit])
+            } else {
+                syncEngine.state.remove(pendingRecordZoneChanges: [edit])
+            }
+        }
+        return changed
+    }
+
     private func handleSent(_ e: CKSyncEngine.Event.SentRecordZoneChanges) {
         for saved in e.savedRecords {
             knownRecords[saved.recordID.recordName] = saved
+            if saved.recordType == ExternalMirrorAsset.type, let engine,
+               let raw = saved["revision"] as? String, let revision = UUID(uuidString: raw) {
+                let name = saved.recordID.recordName
+                engine.externalMirrors.acknowledge(name, revision: revision)
+                engine.syncMonitor.externalPending = engine.externalMirrors.pending.count
+                try? FileManager.default.removeItem(at: mirrorUploads
+                    .appendingPathComponent(revision.uuidString + ".json"))
+                if engine.externalMirrors.pending.contains(name), !readOnly {
+                    localChanged(upserts: [name], deletes: [])
+                }
+            }
             if saved.recordID.recordName.hasPrefix(Self.dnotePrefix) {
                 cloudLog.notice("dnote[6-saved] \(saved.recordID.recordName, privacy: .public) ✓ server accepted")
             }
         }
         guard !readOnly else { saveRecordCache(); return } // unreachable (nothing sends) — belt and braces
+        var receipts: [String: UploadIntent] = [:]
+        func accept(_ id: CKRecord.ID, delete: Bool) {
+            guard id.zoneID == zoneID, let sent = inFlight[id.recordName], sent.delete == delete else { return }
+            receipts[id.recordName] = sent
+            inFlight[id.recordName] = nil
+        }
+        for saved in e.savedRecords { accept(saved.recordID, delete: false) }
+        for id in e.deletedRecordIDs { accept(id, delete: true) }
+        // A missing record already satisfies a deletion (e.g. after a replay).
+        for (id, error) in e.failedRecordDeletes where error.code == .unknownItem {
+            accept(id, delete: true)
+            syncEngine.state.remove(pendingRecordZoneChanges: [.deleteRecord(id)])
+        }
+        engine?.acknowledgeUploads(receipts)
         for fail in e.failedRecordSaves {
             let name = fail.record.recordID.recordName
             // STUCK-QUEUE KILL SWITCH: pending sends aimed at OTHER zones (the legacy
@@ -537,12 +626,21 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
                     )
                 continue
             }
+            if engine?.unsent[name]?.delete == true {
+                // A delete superseded this failed save while it was in flight.
+                engine?.replayUploads([name])
+                continue
+            }
             switch fail.error.code {
             case .serverRecordChanged:
                 // Adopt the server change-tag, then re-enqueue our save so the local edit
                 // wins (last-writer-wins, local-favoured). Rare for a single user.
                 if let server = fail.error.serverRecord {
                     knownRecords[name] = server
+                    if server.recordType == ExternalMirrorAsset.type {
+                        if receiveMirror(server) { engine?.externalCopiesChanged() }
+                        continue
+                    }
                 }
                 syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(fail.record.recordID)])
             case .zoneNotFound, .userDeletedZone:
@@ -666,6 +764,17 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
     /// item is gone (a stale save that a matching delete will resolve).
     private func materialize(_ id: CKRecord.ID, from snap: PersistedState) -> CKRecord? {
         let name = id.recordName
+        if name.hasPrefix(ExternalMirrorRecord.prefix) {
+            guard let value = engine?.externalMirrors.record(name) else { return nil }
+            let record = base(name, ExternalMirrorAsset.type)
+            do {
+                try ExternalMirrorAsset.encode(value, into: record, folder: mirrorUploads)
+                return record
+            } catch {
+                engine?.syncMonitor.externalStoreError = true
+                return nil
+            }
+        }
         if name == CalendarEngine.trackNamesRecordID {
             let r = base(name, "TrackNames")
             r["json"] = jsonString(snap.monthTrackNames ?? []) as CKRecordValue?

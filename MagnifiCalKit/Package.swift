@@ -31,6 +31,7 @@ let package = Package(
         .library(name: "CalendarRender", targets: ["CalendarRender"]),
         .library(name: "CalendarUI", targets: ["CalendarUI"]),
         .executable(name: "CalendarMac", targets: ["CalendarMac"]),
+        .executable(name: "calendar-bench", targets: ["CalendarBench"]),
         .executable(name: "assistant-eval", targets: ["AssistantEvalRunner"]),
     ],
     targets: [
@@ -40,6 +41,7 @@ let package = Package(
         .target(name: "CalendarUI", dependencies: ["CalendarGeometry", "CalendarEngine", "CalendarRender"],
                 resources: [.copy("Resources/tutorial")]), // onboarding carousel GIFs (see TutorialView)
         .executableTarget(name: "CalendarMac", dependencies: ["CalendarUI"]),
+        .executableTarget(name: "CalendarBench", dependencies: ["CalendarEngine", "CalendarGeometry", "CalendarRender"]),
         .executableTarget(name: "AssistantEvalRunner", dependencies: ["CalendarUI"]),
         .testTarget(name: "CalendarGeometryTests", dependencies: ["CalendarGeometry"]),
         .testTarget(name: "CalendarUITests", dependencies: ["CalendarUI"]),

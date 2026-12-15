@@ -1,10 +1,5 @@
-// The iPhone app shell — a READ-ONLY viewer over the same CloudKit data as the Mac app.
-//
-// The engine is constructed with cloudReadOnly: true, so CKSyncEngine fetches and applies
-// remote changes but is hard-blocked from ever sending (see CloudSync/RegistrySync.readOnly).
-// The UI (PhoneCalendarView) renders the Mac's scene via the shared CalendarRender target
-// and never mutates. SyncHarnessView (the original sync test harness) is kept in the target
-// for debugging but is no longer the root.
+// Shared iPhone and iPad app shell. CalendarEngine stores and syncs user
+// edits, while CalendarRender draws the same continuous canvas as the Mac.
 
 import CalendarEngine
 import CalendarGeometry
@@ -30,30 +25,11 @@ struct CalendarPhoneApp: App {
         Layout.labelW = 44
         Layout.mnameW = 44
         Layout.padLeft = 0
-        // Legible year cells: well above the ~12pt a 31-day month gets on a portrait screen.
-        // Each quarter overflows into its own horizontal scroll (see PhoneYearDriver).
-        Layout.yearMinDayW = 45
-        // Week view shows a 3-day window (7 columns are unreadably narrow in portrait); the
-        // window scrolls day-aligned across the month's full week grid (see PhoneWeekDriver).
-        Layout.weekDaysVisible = 3
-        // Top insets (yearTop/topPad) are finalized in PhoneCalendarRoot once the device's
-        // status-bar inset is measured — the canvas runs full-bleed under the Dynamic Island
-        // and the content starts just below it. These are pre-measure fallbacks only.
-        Layout.yearTop = 0
-        Layout.topPad = 32
-        // The floating glass toolbar's footprint measured from the physical bottom edge
-        // (34 home-indicator + 4 inset + 44 capsule). The month/week timeline bottoms out
-        // above this; tune here as the toolbar evolves.
-        Layout.bottomBarH = 82
-        // …and the last quarter must scroll clear of the floating glass toolbar. The canvas
-        // is full-bleed (ignores the bottom safe area), so measured from the PHYSICAL bottom:
-        // ~34 home-indicator inset + 4 toolbar inset + 44 capsule + breathing room.
-        Layout.bottomPad = 104
+        // Top and bottom insets, minimum day widths and week columns belong to each
+        // measured Viewport. They change with rotation, window size and dashboard placement.
         // Larger event titles: only a screenful of cells is visible at a time on the phone.
         BandStyle.titleSize = 15
-        // The dashboard drawer is READ-ONLY on the phone (no editing anywhere): panel writes
-        // (checkbox toggles, row menus, quick-add) no-op. Write-once, like the Layout knobs.
-        NativeDash.readOnly = true
+        NativeDash.readOnly = false
 
         // Bench mode (CC_DEMO=bench-*, set in the MagnifiCalPhoneBench scheme): stage the payload
         // into the throwaway Documents/bench-store dir BEFORE the engine loads — the ItemStore
@@ -68,7 +44,7 @@ struct CalendarPhoneApp: App {
         // the month pager rubber-bands at Jan/Dec instead of flipping into the neighbor year
         // (the year view's own flip is disabled in PhoneYearDriver by never arming its
         // overscroll gesture).
-        let e = CalendarEngine(cloudReadOnly: true)
+        let e = CalendarEngine()
         e.monthYearFlipEnabled = false
         e.weekMonthFlipEnabled = false // week window rubber-bands at month edges, no silent month change
         e.dayMonthFlipEnabled = false // day paging rubber-bands at day 1 / last day, same policy
@@ -79,67 +55,74 @@ struct CalendarPhoneApp: App {
         // The bench runner is inert outside CC_DEMO/CC_FPS_HUD runs (benchTick is a cheap
         // no-op). Frame budget from the real display, so the HUD tints and frames_over_budget
         // are display-rate-aware (60 Hz non-Pro vs 120 Hz ProMotion).
-        let b = PhoneBenchRunner()
-        b.budgetMs = 1000.0 / Double(max(30, UIScreen.main.maximumFramesPerSecond))
-        _bench = State(initialValue: b)
+        _bench = State(initialValue: PhoneBenchRunner())
     }
 
-    /// Resolve CC_BENCH_PAYLOAD and stage it as the demo store's data.json.
-    ///   display|dense|todos|empty  — fixtures bundled from CalendarKit/bench/ (project.yml)
-    ///   documents:<name>           — <Documents>/bench-payloads/<name>.json, dropped in via the
-    ///                                Files app (how the real-store CC_DUMP_DISPLAY dump gets here)
+    /// Benchmark resources come from deterministic code. Never ship calendar dumps in an app bundle.
     private static func stageBenchPayload() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("bench-store", isDirectory: true)
         let spec = ProcessInfo.processInfo.environment["CC_BENCH_PAYLOAD"] ?? "display"
-        var fixture: URL?
-        if spec.hasPrefix("documents:") {
-            fixture = docs.appendingPathComponent("bench-payloads/\(spec.dropFirst("documents:".count)).json")
-        } else {
-            let bundled = ["display": "year-display-2026", "dense": "year-dense-2026",
-                           "todos": "todo-dense-2026", "empty": "empty"]
-            fixture = bundled[spec].flatMap { Bundle.main.url(forResource: $0, withExtension: "json") }
-        }
-        guard let fixture, FileManager.default.fileExists(atPath: fixture.path) else {
-            print("PhoneBench: payload '\(spec)' not found — the store will start empty")
-            return
-        }
         do {
-            try BenchStaging.stage(fixture: fixture,
-                                   into: docs.appendingPathComponent("bench-store", isDirectory: true))
+            if spec.hasPrefix("documents:") {
+                let name = String(spec.dropFirst("documents:".count))
+                guard !name.isEmpty, !name.contains("/") else { throw CocoaError(.fileReadInvalidFileName) }
+                let fixture = docs.appendingPathComponent("bench-payloads").appendingPathComponent(name + ".json")
+                try BenchStaging.stage(fixture: fixture, into: dir)
+            } else {
+                try BenchStaging.stageSynthetic(spec, into: dir)
+            }
         } catch {
-            print("PhoneBench: staging failed: \(error)")
+            // Never silently benchmark the previous run's store on a typo or missing file.
+            try? BenchStaging.stageSynthetic("empty", into: dir)
+            print("PhoneBench: staging failed, using empty store", error)
         }
     }
 
-    /// Extra breathing room between the bottom of the status bar / Dynamic Island and the
-    /// first content (year: day-number header; month: date row). Tune to taste.
-    private static let topBreathingRoom: CGFloat = 52
-
-    /// Measures the device's top safe-area inset (Dynamic Island / status bar) BEFORE the
-    /// calendar mounts, then finalizes the top layout knobs: the canvas itself runs
-    /// full-bleed under the status bar (no solid strip up there — the grid shows through),
-    /// and the content top insets (yearTop/topPad) clear the island by exactly its height.
-    /// Mounting after measurement preserves the knobs' write-once-before-first-render rule.
+    /// Read the unexpanded window here. Only the canvas inside PhoneCalendarView extends
+    /// under the system bars. Toolbars and a docked dashboard stay in the safe rectangle.
     private struct PhoneCalendarRoot: View {
         let engine: CalendarEngine
         let bench: PhoneBenchRunner
-        @State private var measured = false
 
         var body: some View {
             GeometryReader { geo in
-                ZStack {
-                    if measured {
-                        PhoneCalendarView(engine: engine, bench: bench)
-                    }
-                }
-                .onAppear {
-                    let contentTop = geo.safeAreaInsets.top + CalendarPhoneApp.topBreathingRoom
-                    Layout.yearTop = contentTop // year: day-number header
-                    Layout.topPad = contentTop + 30 // month: 1–31 date row sits 20pt above the band
-                    measured = true
-                }
+                let touch = TouchLayout(safeTop: geo.safeAreaInsets.top, safeBottom: geo.safeAreaInsets.bottom)
+                PhoneCalendarView(engine: engine, bench: bench, touch: touch)
+                    .background(DisplayProbe(bench: bench).allowsHitTesting(false))
             }
-            .ignoresSafeArea(.container, edges: .top) // reintroduces the inset on the proxy
+            .ignoresSafeArea(.keyboard)
+        }
+    }
+
+    /// A resizable iPad window may move to a different display. Get its actual display
+    /// budget once attached, including on an external screen, without querying UIScreen.main.
+    private struct DisplayProbe: UIViewRepresentable {
+        let bench: PhoneBenchRunner
+
+        final class Probe: UIView {
+            weak var bench: PhoneBenchRunner?
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                refreshBudget()
+            }
+
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                refreshBudget()
+            }
+
+            private func refreshBudget() {
+                guard let screen = window?.windowScene?.screen else { return }
+                bench?.budgetMs = 1000.0 / Double(max(30, screen.maximumFramesPerSecond))
+            }
+        }
+
+        func makeUIView(context: Context) -> Probe { Probe() }
+
+        func updateUIView(_ view: Probe, context: Context) {
+            view.bench = bench
         }
     }
 
@@ -150,8 +133,10 @@ struct CalendarPhoneApp: App {
             PhoneCalendarRoot(engine: engine, bench: bench)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                engine.syncNow() // fetch-only under cloudReadOnly
+            if phase != .active {
+                engine.flushPendingEdits()
+            } else if !CalendarEngine.isDemoMode {
+                engine.syncNow()
                 PhoneSettingsBridge.apply(engine) // consume + publish Settings ▸ MagnifiCal
                 // Census AFTER the foreground fetch has had time to apply — the systematic
                 // Mac↔phone diff (console category "census" + Files ▸ MagnifiCal/census.json).

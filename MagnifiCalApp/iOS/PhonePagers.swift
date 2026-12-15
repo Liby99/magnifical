@@ -36,8 +36,12 @@ struct PhoneDriverLayer: View {
             switch engine.chrome.level {
             case 0: PhoneYearDriver(engine: engine, vp: vp)
             case 1: PhoneMonthDriver(engine: engine, vp: vp)
-            case 2: PhoneWeekDriver(engine: engine, vp: vp, frozen: frozen)
-            default: PhoneDayDriver(engine: engine, vp: vp, frozen: frozen)
+            case 2:
+                PhoneWeekDriver(engine: engine, vp: vp, frozen: frozen)
+                    .id(engine.chrome.year * 12 + engine.chrome.focus)
+            default:
+                PhoneDayDriver(engine: engine, vp: vp, frozen: frozen)
+                    .id(engine.chrome.year * 12 + engine.chrome.focus)
             }
         }
         // Two fingers down for the pinch must NOT also pan the drivers. A driver that mounts
@@ -51,7 +55,7 @@ struct PhoneDriverLayer: View {
 
 /// Year view: vertical scroll over the 12-month column (overscroll at the top/bottom edge
 /// arms the year flip), with each QUARTER hosting its own nested horizontal ScrollView —
-/// on the phone the min-width day cells (Layout.yearMinDayW) overflow the screen, and the
+/// on the phone the min-width day cells (vp.minimumDayWidth) overflow the screen, and the
 /// quarter strips scroll independently (engine.setYearQuarterScroll → SceneInput.yearQX).
 /// UIKit's nested-scroll arbitration axis-locks vertical vs horizontal drags natively.
 private struct PhoneYearDriver: View {
@@ -84,7 +88,7 @@ private struct PhoneYearDriver: View {
                     // the rendered quarter q at every scroll position.
                     quarterStrip(q, quarterH: quarterH, gridW: gridW)
                         .offset(x: Layout.padLeft + Layout.labelW,
-                                y: Layout.yearTop + CGFloat(q) * (quarterH + Layout.qGap) - topInset)
+                                y: vp.yearTop + CGFloat(q) * (quarterH + Layout.qGap) - topInset)
                 }
             }
         }
@@ -100,6 +104,7 @@ private struct PhoneYearDriver: View {
             topInset = v
         }
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y + $0.contentInsets.top }) { _, y in
+            guard engine.viewport == vp else { return } // retired driver after a resize
             if let target = pendingRestore {
                 if abs(y - target) < 1 {
                     pendingRestore = nil // restore landed → mirror live
@@ -136,7 +141,7 @@ private struct PhoneYearDriver: View {
     /// bands tall). Its content offset mirrors into the engine, which shifts that quarter's
     /// grid while the month names (gutter) stay put.
     private func quarterStrip(_ q: Int, quarterH: CGFloat, gridW: CGFloat) -> some View {
-        QuarterStrip(engine: engine, q: q, contentW: 31 * yearDayW(vp), viewportW: gridW)
+        QuarterStrip(engine: engine, vp: vp, q: q, contentW: 31 * yearDayW(vp), viewportW: gridW)
             .frame(width: gridW, height: quarterH)
     }
 }
@@ -146,6 +151,7 @@ private struct PhoneYearDriver: View {
 /// of snapping the strip back to day 1 while the render stays put.
 private struct QuarterStrip: View {
     let engine: CalendarEngine
+    let vp: Viewport
     let q: Int
     let contentW: CGFloat
     let viewportW: CGFloat
@@ -163,9 +169,10 @@ private struct QuarterStrip: View {
             x: maxX > 0 ? min(max((engine.yearQX.indices.contains(q) ? engine.yearQX[q] : 0) / maxX, 0), 1) : 0,
             y: 0
         ))
-        .scrollBounceBehavior(.always)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x + $0.contentInsets.leading }) { _, x in
+            guard engine.viewport == vp else { return } // retired driver after a resize
             if let target = pendingRestore {
                 if abs(x - target) < 1 {
                     pendingRestore = nil
@@ -174,6 +181,7 @@ private struct QuarterStrip: View {
                     return
                 }
             }
+            guard maxX > 0.5 else { return }
             engine.setYearQuarterScroll(q, x)
         }
         .onScrollPhaseChange { _, new in
@@ -244,6 +252,7 @@ private struct PhoneMonthDriver: View {
             topInset = v
         }
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y + $0.contentInsets.top }) { _, y in
+            guard engine.viewport == vp else { return } // retired driver after a resize
             if let target = pendingRestore {
                 if abs(y - target) < 1 {
                     pendingRestore = nil
@@ -298,9 +307,10 @@ private struct MonthHStrip: View {
         .scrollPosition($pos)
         // Initial-layout restore of the seeded quarter-offset carry-over (see PhoneYearDriver).
         .defaultScrollAnchor(UnitPoint(x: maxX > 0 ? min(max(engine.monthQX / maxX, 0), 1) : 0, y: 0))
-        .scrollBounceBehavior(.always)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x + $0.contentInsets.leading }) { _, x in
+            guard engine.viewport == vp else { return } // retired driver after a resize
             if let target = pendingRestore {
                 if abs(x - target) < 1 {
                     pendingRestore = nil
@@ -312,6 +322,7 @@ private struct MonthHStrip: View {
                     return
                 }
             }
+            guard maxX > 0.5 else { return }
             engine.setMonthHScroll(x)
         }
         .onScrollPhaseChange { _, new in
@@ -352,7 +363,7 @@ private struct DirectionalLockProbe: UIViewRepresentable {
 }
 
 /// Week view: one two-axis ScrollView — x is the day window (day-aligned nudges, week-boundary
-/// flings, month-edge pulls; Layout.weekDaysVisible cells wide — 3 on the phone), y is the hour
+/// flings, month-edge pulls; vp.weekDaysVisible cells wide — 3 on the phone), y is the hour
 /// timeline. Each drag axis-locks (DirectionalLockProbe); the timeline height is sized at the
 /// SETTLED week zoom (the driver mounts mid-zoom, when the live timeline is barely revealed).
 private struct PhoneWeekDriver: View {
@@ -369,15 +380,14 @@ private struct PhoneWeekDriver: View {
 
     var body: some View {
         let gridW = max(1, vp.w - Layout.labelW)
-        let dayW = gridW / Layout.weekDaysVisible
-        // MONTH-BOUNDED strip: the content is the focus month's OWN days only — no neighbor
-        // spillover slots — so the scroll physically cannot leave the month and both edges get
-        // UIKit's native rubber-band. Strip-local day 0 is the month's day 1, which sits at
-        // engine week-grid slot `fdow`; the ±fdow·dayW shift converts both ways.
-        let fdow = CGFloat(firstDOW(engine.chrome.year, engine.chrome.focus))
-        let dim = CGFloat(daysInMonth(engine.chrome.year, engine.chrome.focus))
+        let dayW = gridW / vp.weekDaysVisible
+        // Partial windows start on the 1st. A seven-day window includes both boundary
+        // weeks in full. The engine uses the same slots for its lower and upper bounds.
+        let slots = vp.weekSlots(year: engine.chrome.year, month: engine.chrome.focus)
+        let fdow = CGFloat(slots.lowerBound)
+        let dim = CGFloat(slots.count)
         let stripX = { (w: CGFloat) in w * 7 * dayW - fdow * dayW } // engine week → strip offset
-        let maxDay = max(0, dim - Layout.weekDaysVisible) // strip-local last window start
+        let maxDay = max(0, dim - vp.weekDaysVisible) // strip-local last window start
         let maxX = max(0, dim * dayW - gridW)
         let maxY = max(0, engine.timelineMaxScroll(atZ: 2)) // settled-week height, not mid-zoom
         ScrollView([.horizontal, .vertical]) {
@@ -401,7 +411,9 @@ private struct PhoneWeekDriver: View {
         .frame(width: gridW, height: vp.h)
         .offset(x: Layout.padLeft + Layout.labelW)
         .onScrollGeometryChange(for: CGPoint.self,
-                                of: { CGPoint(x: $0.contentOffset.x, y: $0.contentOffset.y) }) { _, o in
+                                of: { CGPoint(x: $0.contentOffset.x + $0.contentInsets.leading,
+                                              y: $0.contentOffset.y + $0.contentInsets.top) }) { _, o in
+            guard engine.viewport == vp else { return } // retired driver after a resize
             if let t = pendingRestore {
                 if abs(o.x - t.x) < 1, abs(o.y - t.y) < 1 {
                     pendingRestore = nil // restore landed → mirror live
@@ -438,9 +450,8 @@ private struct PhoneWeekDriver: View {
             // landed, yanking the window to the month start. Every pin names BOTH axes,
             // reading the missing one from the engine's own state (which the strip mirrors).
             // onSetWeekScroll delivers weekOffset(week) = week·7·dayW in ENGINE content space —
-            // shift into the strip's month-local space. (fdow/dayW captured at mount: on the
-            // phone the focus month can't change while week view is up — flips are disabled —
-            // and any level change remounts this driver, re-capturing both.)
+            // Shift into the strip's local space. A new viewport or a jump to a different
+            // focus month remounts this driver with fresh slot bounds and column widths.
             // While a restore is pending, an engine pin REPLACES the restore target: the zoom
             // anchor moves tlScroll every frame of the month→week zoom, and a target frozen at
             // mount would fight those pins — the strip loses, parks at the stale y (often 0),
@@ -533,6 +544,7 @@ private struct PhoneDayDriver: View {
         .frame(width: gridW, height: vp.h)
         .offset(x: Layout.padLeft + Layout.labelW)
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x + $0.contentInsets.leading }) { _, x in
+            guard engine.viewport == vp else { return } // retired driver after a resize
             if let t = pendingRestore {
                 if abs(x - t) < 1 {
                     pendingRestore = nil // restore landed → mirror live
@@ -594,6 +606,7 @@ private struct DayTimelineStrip: View {
         .scrollBounceBehavior(.always)
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y + $0.contentInsets.top }) { _, y in
+            guard engine.viewport == vp else { return } // retired driver after a resize
             if let t = pendingRestore {
                 if abs(y - t) < 1 {
                     pendingRestore = nil

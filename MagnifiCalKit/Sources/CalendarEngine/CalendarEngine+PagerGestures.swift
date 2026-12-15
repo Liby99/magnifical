@@ -77,12 +77,9 @@ extension CalendarEngine {
     /// MONTH-BOUNDED: it parks at the month's own day 1 / last day, so a neighbor-month
     /// spillover day can never fill the view.
     var weekBounds: (min: CGFloat, max: CGFloat) {
-        if Layout.weekDaysVisible < 7 {
-            let fdow = CGFloat(firstDOW(year, focus))
-            let hi = (fdow + CGFloat(daysInMonth(year, focus)) - Layout.weekDaysVisible) / 7
-            return (fdow / 7, max(fdow / 7, hi))
-        }
-        return (0, max(0, CGFloat(weeksInMonth(year, focus)) - 1))
+        let slots = viewport.weekSlots(year: year, month: focus)
+        let start = CGFloat(slots.lowerBound)
+        return (start / 7, max(start, CGFloat(slots.upperBound) - viewport.weekDaysVisible) / 7)
     }
 
     public func beginWeekGesture() {
@@ -105,10 +102,10 @@ extension CalendarEngine {
     /// day's whole week; a partial window (phone) centers on the day, clamped to the month-
     /// bounded travel range — so zooming back out always lands on a legal window showing `dom`.
     func weekFor(dom: Int) -> CGFloat {
-        if Layout.weekDaysVisible < 7 {
+        if viewport.weekDaysVisible < 7 {
             let slot = CGFloat(dom - 1 + firstDOW(year, focus))
             let b = weekBounds
-            return clamp((slot + 0.5 - Layout.weekDaysVisible / 2).rounded() / 7, b.min, b.max)
+            return clamp((slot + 0.5 - viewport.weekDaysVisible / 2).rounded() / 7, b.min, b.max)
         }
         return CGFloat(weekOfDate(year, focus, dom))
     }

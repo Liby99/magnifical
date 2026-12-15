@@ -209,9 +209,13 @@ public final class CalendarEngine {
     // "+"?
     /// The cursor is near the timeline's left border (week/day) → reveal the scale bar.
     public internal(set) var nearTlEdge = false
-    public internal(set) var year: Int
+    public internal(set) var year: Int {
+        didSet { if oldValue != year { refreshAfterYearChange() } }
+    }
     public let systemYear: Int // the real "today" year at launch — anchors the picker range
-    public var mainTz: String = "auto" // deadline main timezone (for origin-tz labels); "auto" = device zone
+    public var mainTz: String = "auto" {
+        didSet { if oldValue != mainTz, !externalSnapshots.isEmpty { refreshExternalDisplay() } }
+    }
     public var altTz: String = "none" // View ▸ Alternative Timezone → the second hour column; "none" = off
     public internal(set) var now: Date = .init()
 
@@ -239,6 +243,8 @@ public final class CalendarEngine {
 
     /// Read-only Apple Calendar imports (see ImportedItems) — separate from `items` by design.
     public internal(set) var imported = ImportedItems()
+    var externalMirrors: ExternalMirrorStore!
+    var externalRefreshTask: Task<Void, Never>?
 
     /// The keyboard-navigation cursor family (see CursorState).
     public internal(set) var cursor = CursorState()
@@ -250,10 +256,8 @@ public final class CalendarEngine {
     /// Transient scroll-gesture bookkeeping (see ScrollGestureState): live-phase flags, edge
     /// pulls, and overscroll arming. All internal — nothing here is view position.
     var scroll = ScrollGestureState()
-    /// Read-only events imported from Apple Calendar (EventKit). Kept SEPARATE from the seed arrays so
-    /// they never persist to disk / push to iCloud (they're re-fetched) and can't be edited — every edit
-    /// path targets the seed arrays. They're merged into the display caches (see ensureEventCache /
-    /// ensureBandCache). User overlays (tags/notes/promote) attach via `items.richById` by the stable id.
+    /// Keep read-only projections separate from editable items. Only their
+    /// display fields and separately authored overlays travel through iCloud.
     /// Imported id → EKEvent.eventIdentifier, rebuilt each merge. Transient (not persisted): only used to
     /// build the `ical://ekevent/…` deep-link for "Edit original", which is only offered on a live import.
     let appleImporter = AppleCalendarImporter() // internal: +AppleImport (stored props can't move to extensions)
@@ -368,6 +372,13 @@ public final class CalendarEngine {
     // Fired after an EXTERNAL data change (Apple re-import / iCloud remote apply) that may have removed the
     // item a drawer/dialog is showing. The UI re-validates and closes anything pointing at a vanished item.
     public var onExternalDataChange: (() -> Void)?
+
+    /// Installed by the local/iCloud snapshot store. The provider session verifies
+    /// that the target MagnifiCal calendar is still active before calling either.
+    public var onExternalCalendarSnapshot: ((ExternalCalendarSnapshot) -> Void)?
+    public var onRemoveExternalCalendar: ((String) -> Void)?
+    public internal(set) lazy var providerCalendars = ProviderCalendarSession(engine: self)
+
     // A blocking modal (the delete-confirm dialog) is up. Mirrored from the UI so the signed app's
     // menu-driven shortcuts (⌘I assistant, ⌘Z undo) — which bypass the calendar's key monitor — can
     // refuse to fire while it's open, matching the monitor's own block on ⌘K/⌘F/etc.
@@ -486,6 +497,12 @@ public final class CalendarEngine {
     /// ── Cloud-sync seam (Phase 1) ─────────────────────────────────────────────────
     /// The state the sync layer last saw, for computing per-record deltas at persist.
     var syncedState: PersistedState?
+    var unsent: [String: UploadIntent] = [:] {
+        didSet { syncMonitor.pendingUploadCount = unsent.count }
+    }
+    public var pendingUploadCount: Int {
+        syncMonitor.pendingUploadCount + syncMonitor.externalPending + syncMonitor.registryPending
+    }
     /// Fired at the persist choke point with the record ids that changed since the last
     /// persist: (upserted, deleted). Phase 2's cloud layer maps these to CKSyncEngine
     /// pending changes. A change to the lane labels upserts `trackNamesRecordID`.
@@ -495,6 +512,7 @@ public final class CalendarEngine {
     /// synced independently of which calendar is open) — see RegistrySync.
     var cloud: CloudSync?
     var registrySync: RegistrySync?
+    let cloudSession = CloudAccountSession()
     /// Observable "last synced" state for the Connectivity menu. Always present (shows "local only" in
     /// the unentitled dev build); CloudSync writes `markSynced()` on each successful round-trip.
     public let syncMonitor = SyncMonitor(cloudEnabled: CloudSync.isEntitled)
@@ -579,7 +597,9 @@ public final class CalendarEngine {
             chrome.dashWeekFrac = DashDefaults.weekFrac; chrome.dashMonthFrac = DashDefaults.monthFrac
         }
         pushChrome()
+        restoreExternalCalendars()
         enableCloudSyncIfEntitled()
+        if !CloudSync.isEntitled { refreshProviderCalendars() }
         scheduleDisplayDumpIfRequested() // dev: CC_DUMP_DISPLAY=<path> → write the expanded display set
         armSleep() // an untouched app settles to a paused (idle) render after the initial frame
         // First LIVE engine wins. SwiftUI view-struct reconstruction spawns throwaway engines
@@ -600,7 +620,9 @@ public final class CalendarEngine {
     func restoreItemsFromStore() {
         items = CalendarItems()
         createCounter = 0
+        unsent = [:]
         if let s = store.load() {
+            unsent = s.unsent ?? [:]
             items.events = s.events; items.bands = s.bands; items.deadlines = s.deadlines
             items.richById = s.rich ?? [:]
             items.dailyNotes = s.dailyNotes ?? [:]
@@ -681,7 +703,20 @@ public final class CalendarEngine {
         return nil
     }
 
+    /// A suspension or an incoming batch can land before the delayed disk write.
+    /// Flush committed work without ending an active drag/typing undo group.
+    public func flushPendingEdits() {
+        guard persistWork != nil else { return }
+        persistNow()
+    }
+
+    func cancelPendingPersistence() {
+        persistWork?.cancel()
+        persistWork = nil
+    }
+
     func schedulePersist() { // internal: +Extensions files persist too
+        chrome.contentRevision &+= 1
         wake() // universal edit chokepoint (covers non-txn setters: notes, rich fields, daily notes)
         persistWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.persistNow() }
@@ -718,7 +753,7 @@ public final class CalendarEngine {
         // Gutter hide: the scene lays out `gutterShift` wider than the real window (the view slides
         // the whole stack left by the same amount) — inflate ONLY the SceneInput's viewport; the
         // stored `viewport` stays window-real (setViewport's same-size guard depends on it).
-        let sceneVp = gutterShift > 0.01 ? Viewport(w: viewport.w + gutterShift, h: viewport.h) : viewport
+        let sceneVp = gutterShift > 0.01 ? Viewport(w: viewport.w + gutterShift, h: viewport.h, touch: viewport.touch) : viewport
         var g = SceneInput(z: z, focus: focus, week: week, vp: sceneVp, scrollY: scrollY, tlScroll: tlScroll,
                            now: now, year: year, hover: blockHoverOverride() ?? hover, weekHourH: weekHourH,
                            daily: daily,
@@ -955,12 +990,15 @@ public final class CalendarEngine {
     }
 
     public func setViewport(_ size: CGSize) {
-        let vp = Viewport(w: size.width - Layout.padLeft - Layout.padRight, h: size.height)
+        setViewport(Viewport(w: size.width - Layout.padLeft - Layout.padRight, h: size.height))
+    }
+
+    func setViewport(_ vp: Viewport) {
         // No-op guard: AppKit calls CatcherView.layout() (→ setViewport) on EVERY display cycle while the
         // calendar renders, and `sceneInput` already keeps `viewport` current each frame. Waking on a
         // same-size call created a layout→wake→render→layout feedback loop that pinned the CPU and
         // defeated the idle pause. Only act on a real resize (or the first layout).
-        if scroll.didInitialScroll, vp.w == viewport.w, vp.h == viewport.h {
+        if scroll.didInitialScroll, vp == viewport {
             return
         }
         wake() // genuine resize / initial layout → re-render the scene
@@ -1274,9 +1312,9 @@ public final class CalendarEngine {
     /// scroll (a `anim.scrollTween`, like jumpToDay) rather than snapping — used when the cursor walks off
     /// the visible region.
     func ensureMonthVisible(_ m: Int, animated: Bool) {
-        let cTop = yearFrame(m, viewport, 0).bandY - Layout.yearTop // scroll-independent content top
+        let cTop = yearFrame(m, viewport, 0).bandY - viewport.yearTop // scroll-independent content top
         let h = 4 * Layout.trackH
-        let viewTop = Layout.yearTop, viewBottom = viewport.h - Layout.bottomPad
+        let viewTop = viewport.yearTop, viewBottom = viewport.h - viewport.bottomPad
         // On-screen top = viewTop - scrollY + cTop. Keep [top, top+h] within [viewTop, viewBottom].
         let maxScrollForVisible = cTop // any more → top clips above
         let minScrollForVisible = cTop + h - (viewBottom - viewTop) // any less → bottom clips below

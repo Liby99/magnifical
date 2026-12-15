@@ -49,7 +49,7 @@ public func yearCacheInput(_ input: SceneInput) -> SceneInput? {
     g.now = Date(timeIntervalSinceReferenceDate:
         (input.now.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
     // Tall viewport = the whole year's content, so per-month culling keeps every month.
-    g.vp = Viewport(w: input.vp.w, h: yearCacheHeight())
+    g.vp.h = input.vp.yearTop + yearContentH() + input.vp.bottomPad
     return g
 }
 

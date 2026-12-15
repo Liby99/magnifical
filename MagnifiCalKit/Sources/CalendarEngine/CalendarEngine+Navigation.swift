@@ -41,7 +41,7 @@ extension CalendarEngine {
     func carryWeekCenterIntoMonth() {
         let dayW = monthDayW(viewport, pin: dashPin, frac: dashMonthFrac)
         let gridW = viewport.w - Layout.labelW
-        let centerDOM = 1 - CGFloat(firstDOW(year, focus)) + week * 7 + Layout.weekDaysVisible / 2
+        let centerDOM = 1 - CGFloat(firstDOW(year, focus)) + week * 7 + viewport.weekDaysVisible / 2
         monthQX = clamp((centerDOM - 1) * dayW - gridW / 2, 0, max(0, 31 * dayW - gridW))
     }
 
@@ -58,7 +58,7 @@ extension CalendarEngine {
         guard 31 * dayW > gridW + 0.5 else { return false }
         let centerSlot = (monthQX + gridW / 2) / dayW + CGFloat(firstDOW(year, focus))
         let b = weekBounds // month-bounded on a partial window: no spillover-day landings
-        week = clamp((centerSlot - Layout.weekDaysVisible / 2).rounded() / 7, b.min, b.max)
+        week = clamp((centerSlot - viewport.weekDaysVisible / 2).rounded() / 7, b.min, b.max)
         return true
     }
 
@@ -75,7 +75,13 @@ extension CalendarEngine {
     /// Breadcrumb "Week" crumb: jump to the focused week's view. Snap the (possibly fractional) window
     /// to the whole week the crumb names; the WeekPager re-syncs to `week` on the level change.
     public func zoomToWeek() {
-        week = week.rounded()
+        if viewport.weekDaysVisible < 7 {
+            // A partial strip may start midweek. Rounding to Sunday can hide the focused
+            // date or place the driver outside its month-bounded travel.
+            week = isDayLevel ? weekFor(dom: daily.dom) : clamp(week, weekBounds.min, weekBounds.max)
+        } else {
+            week = week.rounded()
+        }
         tweenZ(to: 2)
         chrome.weekResync &+= 1 // ensure the strip lands on `week` even if the level didn't change
     }
@@ -107,7 +113,7 @@ extension CalendarEngine {
                 selectYear(ty)
             }
             focus = tm
-            week = CGFloat(weekOfDate(ty, tm, td))
+            week = weekFor(dom: td)
             daily.dom = td
             zoomToWeek()
         case "month":
@@ -130,7 +136,9 @@ extension CalendarEngine {
                                        0, yearQuarterMaxX(viewport))
                 chrome.yearResync &+= 1 // re-sync the quarter strips to the new offset
             }
-            zoomToYear()
+            // zoomToYear() carries the previously browsed month's offset into this
+            // quarter, which would immediately overwrite today's centered position.
+            tweenZ(to: 0)
             ensureMonthVisible(tm, animated: true) // glide the year scroll so the current month shows
         }
     }
@@ -489,7 +497,7 @@ extension CalendarEngine {
             anim.weekTween = nil
             let bounds = weekBounds
             // px per WEEK of travel = 7·dayW (the grid is weekDaysVisible day cells wide).
-            let weekSpanPx = (viewport.w - Layout.labelW) * 7 / Layout.weekDaysVisible
+            let weekSpanPx = (viewport.w - Layout.labelW) * 7 / viewport.weekDaysVisible
             week = clamp(week - dx / weekSpanPx, bounds.min, bounds.max) // swipe-left → later days
             scheduleWeekSnap(bounds)
         } else if b == 3 {
@@ -509,7 +517,7 @@ extension CalendarEngine {
     /// dayW = (viewport.w − labelW) / weekDaysVisible — the visible window is weekDaysVisible cells,
     /// so on desktop (7 visible) this reduces to `w · (viewport.w − labelW)`).
     func weekOffset(_ w: CGFloat) -> CGFloat {
-        w * max(0, viewport.w - Layout.labelW) * 7 / Layout.weekDaysVisible
+        w * max(0, viewport.w - Layout.labelW) * 7 / viewport.weekDaysVisible
     }
 
     public var timelineMaxScroll: CGFloat {

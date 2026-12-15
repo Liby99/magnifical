@@ -1,0 +1,63 @@
+// Window-local mobile geometry. A dashboard changes the calendar's actual width, even when
+// the window and size class stay the same. The renderer, hit testing and scroll drivers must
+// all use the same measurements for a given frame.
+import CoreGraphics
+
+public struct TouchLayout: Sendable, Hashable {
+    public let safeTop: CGFloat
+    public let safeBottom: CGFloat
+
+    public init(safeTop: CGFloat, safeBottom: CGFloat) {
+        self.safeTop = max(0, safeTop)
+        self.safeBottom = max(0, safeBottom)
+    }
+
+    /// A 380 pt dashboard must leave at least 440 pt for the calendar and controls.
+    /// Use the available width after leading/trailing system insets, never the device model.
+    public static func dashboardWidth(available: CGFloat, compactHeight: Bool) -> CGFloat? {
+        guard !compactHeight, available >= 820 else { return nil }
+        return clamp((available * 0.32).rounded(), 380, 420)
+    }
+}
+
+extension Viewport {
+    /// A partial week can pan across the month's own days. A wide calendar also shows
+    /// the adjacent dates at the edges of a complete week, matching the Mac.
+    public var weekDaysVisible: CGFloat {
+        guard touch != nil else { return Layout.weekDaysVisible }
+        let grid = w - Layout.labelW
+        return grid >= 7 * 96 ? 7 : grid >= 5 * 96 ? 5 : 3
+    }
+
+    /// Keep phone columns legible and fit all 31 days on a large landscape canvas.
+    /// Interpolate during live resizing so there is no jump between 45 and 32 pt.
+    public var minimumDayWidth: CGFloat {
+        guard touch != nil else { return Layout.yearMinDayW }
+        return lerp(45, 32, clamp((w - 500) / 400, 0, 1))
+    }
+
+    public var yearTop: CGFloat {
+        guard let touch else { return Layout.yearTop }
+        return touch.safeTop + (h < 500 ? 12 : w >= 600 ? 24 : 52)
+    }
+
+    public var topPad: CGFloat { touch == nil ? Layout.topPad : yearTop + 30 }
+
+    // The glass toolbar is 44 pt tall, with a 4 pt gap. An extra 22 pt of breathing
+    // room lets December's last lane and today's marker scroll entirely into view.
+    private var toolbarHeight: CGFloat {
+        guard let touch else { return Layout.bottomBarH }
+        return touch.safeBottom + 48
+    }
+
+    public var bottomPad: CGFloat { touch == nil ? Layout.bottomPad : toolbarHeight + 22 }
+    public var timelineBottom: CGFloat { h - 8 - toolbarHeight }
+
+    /// Slot 0 is the Sunday at or before the 1st in the engine's week grid.
+    /// Both the native strip and the engine use this same interval, including leap years.
+    public func weekSlots(year: Int, month: Int) -> Range<Int> {
+        if weekDaysVisible >= 7 { return 0 ..< (7 * weeksInMonth(year, month)) }
+        let start = firstDOW(year, month)
+        return start ..< (start + daysInMonth(year, month))
+    }
+}

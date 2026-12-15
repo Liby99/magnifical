@@ -248,6 +248,7 @@ import CalendarEngine
     private var lastSyncedLabel: String {
         guard let mon = ctx.engine()?.syncMonitor else { return "iCloud: Local only" }
         guard mon.cloudEnabled else { return "iCloud: Local only" }
+        if let message = mon.accountMessage { return message }
         guard let at = mon.lastSyncedAt else { return "Last Sync: never" }
         let cal = Calendar.current
         let time = at.formatted(date: .omitted, time: .shortened)

@@ -17,6 +17,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     private let container: CKContainer
     private let zoneID = CKRecordZone.ID(zoneName: "Registry", ownerName: CKCurrentUserDefaultName)
     private var syncEngine: CKSyncEngine!
+    private var starting = false
     private var knownRecords: [String: CKRecord] = [:]
     private let stateURL: URL
     private let recordCacheURL: URL
@@ -37,11 +38,11 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     /// Start when signed in. On first run, create the zone + push every local calendar; always fetch so a
     /// fresh device discovers calendars created elsewhere.
     func start() async {
-        let status = await (try? container.accountStatus()) ?? .couldNotDetermine
-        guard status == .available, let engine else {
-            cloudLog.error("RegistrySync NOT starting: account status \(status.rawValue) (1=available)")
-            return
-        }
+        guard !starting, syncEngine == nil else { return }
+        starting = true
+        defer { starting = false }
+        guard let engine, await engine.cloudSession.confirm(for: engine, container: container),
+              self.engine === engine, engine.registrySync === self else { return }
         loadRecordCache()
         let savedState = loadState()
         let config = CKSyncEngine.Configuration(
@@ -49,12 +50,19 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         )
         syncEngine = CKSyncEngine(config)
         if savedState == nil, !readOnly {
-            enqueueFullPush(engine)
+            #if os(iOS)
+                // A new mobile installation should discover the server's registry
+                // before offering edits. Its placeholder Main must not rename an
+                // existing Mac calendar or revive a removed calendar.
+                syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+            #else
+                enqueueFullPush(engine)
+            #endif
         }
         cloudLog.notice("RegistrySync started (readOnly \(self.readOnly), freshState \(savedState == nil))")
         Task { [weak self] in
             do {
-                try await self?.syncEngine.fetchChanges()
+                try await self?.syncEngine?.fetchChanges()
                 cloudLog.notice("RegistrySync initial fetch ok")
             } catch {
                 cloudLog.error("RegistrySync initial fetch FAILED: \(String(describing: error), privacy: .public)")
@@ -87,14 +95,23 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         syncNow()
     }
 
+    func stop() {
+        engine = nil
+        syncEngine = nil
+    }
+
     func syncNow() {
-        guard let syncEngine else { return }
-        Task { [readOnly] in
+        guard let syncEngine else {
+            Task { [weak self] in await self?.start() }
+            return
+        }
+        Task { [weak self, readOnly] in
             do {
                 try await syncEngine.fetchChanges()
             } catch {
                 cloudLog.error("RegistrySync fetch FAILED: \(String(describing: error), privacy: .public)")
             }
+            guard self?.syncEngine === syncEngine else { return }
             if !readOnly {
                 do {
                     try await syncEngine.sendChanges()
@@ -121,7 +138,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     func nextRecordZoneChangeBatch(
         _ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
-        if readOnly {
+        if readOnly || self.syncEngine !== syncEngine || engine?.cloudAccountScope == nil {
             return nil
         } // hard block: a read-only client sends NOTHING
         let scope = context.options.scope
@@ -150,6 +167,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
 
     /// ── Delegate event pump ──────────────────────────────────────────────────────────────────────
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        guard self.syncEngine === syncEngine, engine != nil else { return }
         switch event {
         case let .stateUpdate(e): saveState(e.stateSerialization)
         case let .accountChange(e): handleAccountChange(e)
@@ -172,7 +190,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     private func handleAccountChange(_ e: CKSyncEngine.Event.AccountChange) {
         switch e.changeType {
         case .signOut, .switchAccounts:
-            clearState(); knownRecords.removeAll(); saveRecordCache()
+            engine?.accountDidChange()
         default: break
         }
     }
@@ -183,7 +201,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         deletions: [CKDatabase.RecordZoneChange.Deletion]
     ) {
         var upserts: [CalendarMeta] = []
-        for m in modifications {
+        for m in modifications where m.record.recordID.zoneID == zoneID {
             let r = m.record
             knownRecords[r.recordID.recordName] = r
             guard r.recordType == Self.recordType, let name = r["name"] as? String else { continue }
@@ -193,7 +211,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
                 order: (r["order"] as? Int) ?? 0
             ))
         }
-        let deletes = deletions.map(\.recordID.recordName)
+        let deletes = deletions.filter { $0.recordID.zoneID == zoneID }.map(\.recordID.recordName)
         for id in deletes {
             knownRecords[id] = nil
         }

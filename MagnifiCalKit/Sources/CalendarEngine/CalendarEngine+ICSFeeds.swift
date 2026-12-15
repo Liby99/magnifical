@@ -198,6 +198,10 @@ public extension CalendarEngine {
     /// build one) a deep link to edit the original. nil for editable (non-imported-bucket) items.
     func importedProvenance(_ id: String) -> ImportedProvenance? {
         let sid = sourceId(of: id)
+        if sid.hasPrefix("external-"), let provider = providerCalendars.provenance(sid) {
+            return ImportedProvenance(label: provider.title, editURL: nil,
+                                      editHelp: "Edit this event with your connected account")
+        }
         if sid.hasPrefix("apple-") {
             return ImportedProvenance(label: "Apple Calendar", editURL: appleOriginalURL(id),
                                       editHelp: "Open this event in Calendar.app")

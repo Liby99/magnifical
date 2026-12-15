@@ -18,13 +18,13 @@ public func yearContentH() -> CGFloat {
 }
 
 public func yearMaxScroll(_ vp: Viewport) -> CGFloat {
-    max(0, yearContentH() - (vp.h - Layout.yearTop - Layout.bottomPad))
+    max(0, yearContentH() - (vp.h - vp.yearTop - vp.bottomPad))
 }
 
-/// Year-view day-cell width: fills the window, but never below `Layout.yearMinDayW`
-/// (phone: 26 → each quarter overflows into its own horizontal scroll).
+/// Year-view day-cell width: fills the window, but never below `vp.minimumDayWidth`
+/// (narrow windows let each quarter scroll horizontally).
 public func yearDayW(_ vp: Viewport) -> CGFloat {
-    max((vp.w - Layout.labelW) / 31, Layout.yearMinDayW)
+    max((vp.w - Layout.labelW) / 31, vp.minimumDayWidth)
 }
 
 /// How far a quarter's 31-day strip can scroll horizontally (0 when the cells fit).
@@ -41,7 +41,7 @@ public func yearFrame(_ m: Int, _ vp: Viewport, _ scrollY: CGFloat, qx: CGFloat 
     let quarterTop = CGFloat(q) * (quarterBlock() + Layout.qGap)
     // Year view uses its own small top inset (yearTop); the accordion below still lands
     // the focused month band at topPad when zooming in.
-    let bandY = Layout.yearTop - scrollY + quarterTop + Layout.qHeaderH + CGFloat(within) * Layout.monthH
+    let bandY = vp.yearTop - scrollY + quarterTop + Layout.qHeaderH + CGFloat(within) * Layout.monthH
     return Frame(x0: Layout.labelW - qx, dayW: yearDayW(vp), bandY: bandY, trackH: Layout.trackH, opacity: 1)
 }
 
@@ -49,7 +49,7 @@ public func yearFrame(_ m: Int, _ vp: Viewport, _ scrollY: CGFloat, qx: CGFloat 
 /// month-view horizontal scroll offset (phone overflow; 0 on desktop) — pass g.monthQX.
 public func focusGeom(_ vp: Viewport, mx: CGFloat = 0, pin: CGFloat = 0,
                       monthFrac: CGFloat = 0.25) -> (x0: CGFloat, dayW: CGFloat, bandY: CGFloat, trackH: CGFloat) {
-    (Layout.labelW - mx, monthDayW(vp, pin: pin, frac: monthFrac), Layout.topPad, Layout.trackH)
+    (Layout.labelW - mx, monthDayW(vp, pin: pin, frac: monthFrac), vp.topPad, Layout.trackH)
 }
 
 /// Month-view day-cell width: the full-window width (== yearDayW) normally; squeezed left of the
@@ -57,11 +57,11 @@ public func focusGeom(_ vp: Viewport, mx: CGFloat = 0, pin: CGFloat = 0,
 /// min-width clamp applies.
 public func monthDayW(_ vp: Viewport, pin: CGFloat, frac: CGFloat) -> CGFloat {
     let right = lerp(vp.w, vp.w - dashMonthPanelW(vp, frac: frac), pin)
-    return max((right - Layout.labelW) / 31, Layout.yearMinDayW)
+    return max((right - Layout.labelW) / 31, vp.minimumDayWidth)
 }
 
 private func detailFullH(_ vp: Viewport) -> CGFloat {
-    vp.h - Layout.topPad - Layout.monthH - 30
+    vp.h - vp.topPad - Layout.monthH - 30
 }
 
 /// Year→Month accordion: the focus lane scrolls to the top; detail space opens below it.
@@ -73,7 +73,7 @@ private func yearToMonthFrame(_ m: Int, _ t: CGFloat, _ focus: Int, _ vp: Viewpo
     let yf = yearFrame(m, vp, scrollY, qx: qx)
     let yfocus = yearFrame(focus, vp, scrollY)
     let PAD: CGFloat = 80
-    let scroll = (yfocus.bandY - Layout.topPad) * t
+    let scroll = (yfocus.bandY - vp.topPad) * t
     var bandY = yf.bandY - scroll
     if m < focus {
         bandY -= PAD * t
@@ -92,13 +92,13 @@ private func weekFrame(_ m: Int, _ g: SceneInput) -> Frame {
     // panel's resting WEEK width — the month↔week frame blend morphs from the month width, and
     // the week→day blend handles the widening past z 2).
     let right = lerp(g.vp.w, dashPinLeft(g.vp, frac: g.dashWeekFrac), g.dashPin)
-    let dayW = (right - Layout.labelW) / Layout.weekDaysVisible
+    let dayW = (right - Layout.labelW) / g.vp.weekDaysVisible
     if m == g.focus {
         // fractional `week` slides the 7-day window per-day, exactly as the TS: the
         // (possibly fractional) Sunday DOM lands day-1 at LABEL_W.
         let startDOM = 1 - CGFloat(firstDOW(g.year, g.focus)) + g.week * 7
         let x0 = Layout.labelW - (startDOM - 1) * dayW
-        return Frame(x0: x0, dayW: dayW, bandY: Layout.topPad, trackH: Layout.trackH, opacity: 1)
+        return Frame(x0: x0, dayW: dayW, bandY: g.vp.topPad, trackH: Layout.trackH, opacity: 1)
     }
     let dir = m < g.focus ? -1 : 1
     let off = dir < 0 ? -Layout.monthH - 80 : g.vp.h + 80
@@ -123,18 +123,18 @@ private func monthSwipeFrame(_ m: Int, _ anim: PageAnim, _ focus: Int, _ vp: Vie
     let track = Layout.isCompactGutter
     if m == focus {
         let bandY = track
-            ? lerp(Layout.topPad, dir > 0 ? OFF_TOP : OFF_BOT, p)
+            ? lerp(vp.topPad, dir > 0 ? OFF_TOP : OFF_BOT, p)
             : (dir > 0
-                ? lerp(Layout.topPad, OFF_TOP, easeInOut(clamp((p - 0.5) / 0.5, 0, 1)))
-                : lerp(Layout.topPad, OFF_BOT, easeInOut(p)))
+                ? lerp(vp.topPad, OFF_TOP, easeInOut(clamp((p - 0.5) / 0.5, 0, 1)))
+                : lerp(vp.topPad, OFF_BOT, easeInOut(p)))
         return Frame(x0: x0, dayW: dayW, bandY: bandY, trackH: Layout.trackH, opacity: 1)
     }
     if m == to {
         let bandY = track
-            ? lerp(dir > 0 ? OFF_BOT : OFF_TOP, Layout.topPad, p)
+            ? lerp(dir > 0 ? OFF_BOT : OFF_TOP, vp.topPad, p)
             : (dir > 0
-                ? lerp(OFF_BOT, Layout.topPad, easeInOut(p))
-                : lerp(OFF_TOP, Layout.topPad, easeInOut(clamp(p / 0.65, 0, 1))))
+                ? lerp(OFF_BOT, vp.topPad, easeInOut(p))
+                : lerp(OFF_TOP, vp.topPad, easeInOut(clamp(p / 0.65, 0, 1))))
         return Frame(x0: x0, dayW: dayW, bandY: bandY, trackH: Layout.trackH, opacity: 1)
     }
     return Frame(x0: x0, dayW: dayW, bandY: OFF_BOT, trackH: Layout.trackH, opacity: 0)
@@ -186,7 +186,7 @@ private func dayFrame(_ m: Int, _ g: SceneInput) -> Frame {
     let pan = (g.daily.anim != nil ? -CGFloat(g.daily.anim!.dir) * g.daily.anim!.p * dayW : 0) + g.daily.over
     if m == g.focus {
         let x0 = Layout.labelW - (CGFloat(g.daily.dom) - 1) * dayW + pan
-        return Frame(x0: x0, dayW: dayW, bandY: Layout.topPad, trackH: Layout.trackH, opacity: 1)
+        return Frame(x0: x0, dayW: dayW, bandY: g.vp.topPad, trackH: Layout.trackH, opacity: 1)
     }
     let off = m < g.focus ? -Layout.monthH - 80 : g.vp.h + 80
     return Frame(x0: Layout.labelW, dayW: dayW, bandY: off, trackH: Layout.trackH, opacity: 0)
@@ -421,14 +421,14 @@ public func dashBodyPanels(_ g: SceneInput) -> [DashBodyPanel] {
                 let inc = frameFor(g.focus + a.dir, g, anim: g.monthAnim)
                 let keyB = String(format: "%04d-%02d", g.year, g.focus + a.dir + 1)
                 out.append(DashBodyPanel(scope: "month", key: keyA, x: p.x, w: p.w,
-                                         dx: 0, dy: cur.bandY - Layout.topPad,
+                                         dx: 0, dy: cur.bandY - g.vp.topPad,
                                          op: p.op * (1 - a.p)))
                 out.append(DashBodyPanel(scope: "month", key: keyB, x: p.x, w: p.w,
-                                         dx: 0, dy: inc.bandY - Layout.topPad,
+                                         dx: 0, dy: inc.bandY - g.vp.topPad,
                                          op: p.op * a.p))
             } else {
                 out.append(DashBodyPanel(scope: "month", key: keyA, x: p.x, w: p.w,
-                                         dx: 0, dy: cur.bandY - Layout.topPad, op: p.op))
+                                         dx: 0, dy: cur.bandY - g.vp.topPad, op: p.op))
             }
         case "day":
             // Day↔day paging (the webview's renderPanel pair): current slides out by

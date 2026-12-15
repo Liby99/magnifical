@@ -4,11 +4,13 @@
 import CoreGraphics
 import Foundation
 
-public struct Viewport: Sendable, Equatable {
+public struct Viewport: Sendable, Hashable {
     public var w: CGFloat
     public var h: CGFloat
-    public init(w: CGFloat, h: CGFloat) {
+    public var touch: TouchLayout?
+    public init(w: CGFloat, h: CGFloat, touch: TouchLayout? = nil) {
         self.w = w; self.h = h
+        self.touch = touch
     }
 }
 

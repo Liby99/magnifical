@@ -60,10 +60,11 @@ extension CalendarEngine {
         // returns real events during that window (empty if truly no access), so the first import right
         // after connecting isn't lost.
         guard appleSyncEnabled, AppleCalendarImporter.access != .denied else {
-            if !imported.events.isEmpty || !imported.bands.isEmpty {
-                imported.events.removeAll { !$0.id.hasPrefix("gcal-") }
-                imported.bands.removeAll { !$0.id.hasPrefix("gcal-") }
-                caches.editGen &+= 1; caches.deadlineGen &+= 1; wake()
+            if !imported.appleEventIds.isEmpty || imported.events.contains(where: { $0.id.hasPrefix("apple-") }) {
+                imported.events.removeAll { $0.id.hasPrefix("apple-") }
+                imported.bands.removeAll { $0.id.hasPrefix("apple-") }
+                imported.appleEventIds.removeAll()
+                refreshExternalDisplay()
             }
             return
         }
@@ -224,8 +225,8 @@ extension CalendarEngine {
             }
         }
         // Replace only the APPLE contribution — ICS feed items ("gcal-…") share this bucket.
-        imported.events = imported.events.filter { $0.id.hasPrefix("gcal-") } + events
-        imported.bands = imported.bands.filter { $0.id.hasPrefix("gcal-") }
+        imported.events = imported.events.filter { !$0.id.hasPrefix("apple-") } + events
+        imported.bands = imported.bands.filter { !$0.id.hasPrefix("apple-") }
         if richChanged {
             schedulePersist()
         } // the hidden flags are stored state (see setImportedHidden)
