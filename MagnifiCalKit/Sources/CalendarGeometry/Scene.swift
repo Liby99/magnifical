@@ -9,8 +9,8 @@ private let HL_SOFT = Layout.hlSoft // coarse highlight (row / month span)
 private let HL_STRONG = Layout.hlStrong // fine highlight (day / week column)
 
 struct Clock { var year: Int; var month: Int; var day: Int; var hour: Int; var minute: Int }
-private func clockOf(_ date: Date) -> Clock {
-    let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+private func clockOf(_ date: Date, in zone: String) -> Clock {
+    let c = DeadlineTZ.calendar(zone).dateComponents([.year, .month, .day, .hour, .minute], from: date)
     return Clock(
         year: c.year ?? 0,
         month: (c.month ?? 1) - 1,
@@ -67,7 +67,7 @@ public func nowLabelSpecs(_ g: SceneInput) -> [NowLabelSpec] {
     // With the alternative-timezone column on, the label gains a second line: the same instant
     // as an alt-tz wall clock, tagged with the zone's short label.
     let altText: String? = g.altDeltaHours.map { d in
-        let c = clockOf(g.now)
+        let c = clockOf(g.now, in: g.mainTz)
         return altClockText(minutes: c.hour * 60 + c.minute, deltaHours: d, label: g.altLabel)
     }
     return buildScene(g).items.compactMap { it in
@@ -129,7 +129,7 @@ public func buildScene(_ g: SceneInput) -> Scene {
 }
 
 private func buildSceneUncached(_ g: SceneInput) -> Scene {
-    let clock = clockOf(g.now)
+    let clock = clockOf(g.now, in: g.mainTz)
     var items: [Item] = []
     if g.monthAnim == nil {
         items += buildHover(g)

@@ -43,7 +43,7 @@ struct DisplayCaches {
     var ddl: [Int: (gen: Int, deadlines: [Deadline])] = [:]
     var ddlSides: [String: Bool] = [:]
     var ddlSidesKey: (focus: Int, incoming: Int, year: Int, gen: Int, detail: Bool, zRest: CGFloat)?
-    var search: (gen: Int, docs: [CalendarEngine.SearchDoc])?
+    var search: (gen: Int, today: Date, years: [Int], docs: [CalendarEngine.SearchDoc])?
     /// The tag universe (View ▸ Filter by Tags), indexed once per edit generation. Rebuilt lazily on the
     /// next read after any mutation (editGen bump), then reused across every popover render / search keystroke.
     var tag: (gen: Int, rows: [(key: String, label: String, count: Int)], untagged: Int)?

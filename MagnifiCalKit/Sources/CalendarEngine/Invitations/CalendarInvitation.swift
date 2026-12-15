@@ -48,19 +48,10 @@ public extension CalendarEngine {
         var realStart = cal.startOfDay(for: start)
         var realEnd: Date? = cal.startOfDay(for: end).addingTimeInterval(86400)
         if !allDay {
-            var local = Calendar(identifier: .gregorian)
-            guard let tz = TimeZone(identifier: DeadlineTZ.iana(draft.zone)) else { return nil }
-            local.timeZone = tz
-            func instant(_ wall: Date) -> Date? {
-                let fields: Set<Calendar.Component> = [.year, .month, .day, .hour, .minute]
-                let c = cal.dateComponents(fields, from: wall)
-                guard let d = local.date(from: c), local.dateComponents(fields, from: d) == c else { return nil }
-                return d
-            }
-            guard let value = instant(start) else { return nil }
+            guard let value = DeadlineTZ.resolvedInstant(start, in: draft.zone) else { return nil }
             realStart = value
             if draft.kind == .timed {
-                guard let until = instant(end), until > realStart else { return nil }
+                guard let until = DeadlineTZ.resolvedInstant(end, in: draft.zone), until > realStart else { return nil }
                 realEnd = until
             } else {
                 realEnd = nil

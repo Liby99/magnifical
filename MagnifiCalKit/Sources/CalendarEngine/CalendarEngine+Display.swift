@@ -311,38 +311,61 @@ extension CalendarEngine {
         var badgeMap: [String: EventBadges] = [:]
         let hiddenT = Self.hiddenTagKeys // View ▸ Filter by Tags (applies to sources → ghosts follow)
 
-        for b in items.bands where b.year == year {
-            if baseHidden(occDate(YMD(b.year, b.month, b.startDay)), repeatOf(b.id)) {
-                continue
+        // Keep the store and sync representation as one inclusive date span.
+        // The display cache owns only the part inside its year. A January
+        // continuation retains the December occurrence's edit/delete identity.
+        let yearLength = Self.daysInYear(year)
+        let jan1 = DeadlineTZ.instant(year, 0, 1, 0)
+        func visibleSpan(_ start: YMD, days: Int) -> (month: Int, day: Int, length: Int, segment: Int)? {
+            guard days > 0, start.year <= year else { return nil }
+            if start.year == year {
+                let available = yearLength - Self.yearDay(year, start.month, start.day) + 1
+                return (start.month, start.day, min(available, days), 0)
             }
-            guard tagVisible(b.id, hiddenT) else { continue }
-            out.append(b)
-            badgeMap[b.id] = badges(b.id, recurrent: repeatOf(b.id) != nil, promoted: false)
+            guard days > 1, year - start.year <= 1 + (days - 2) / 365 else { return nil }
+            let through = Self.yearDay(start.year, start.month, start.day) + days - 1
+            guard through > Self.daysInYear(start.year) else { return nil }
+            let original = DeadlineTZ.instant(start.year, start.month, start.day, 0)
+            let remaining = days - Int(jan1.timeIntervalSince(original) / 86400)
+            guard remaining > 0 else { return nil }
+            return (0, 1, min(remaining, yearLength), (year - start.year) * 12 - start.month)
         }
-        for b in items.bands {
+
+        for b in items.bands where b.year <= year {
+            let date = YMD(b.year, b.month, b.startDay)
+            guard let visible = visibleSpan(date, days: b.endDay - b.startDay + 1),
+                  !baseHidden(occDate(date), repeatOf(b.id)), tagVisible(b.id, hiddenT) else { continue }
+            var piece = b
+            if visible.segment > 0 {
+                piece.id = occKey(b.id, date) + SEGMENT_MARKER + String(visible.segment)
+                piece.year = year
+                piece.month = 0
+                piece.startDay = 1
+            }
+            piece.endDay = visible.day + visible.length - 1
+            out.append(piece)
+            badgeMap[piece.id] = badges(b.id, recurrent: repeatOf(b.id) != nil, promoted: false)
+        }
+        for b in items.bands where b.year <= year {
             guard let r = repeatOf(b.id), tagVisible(b.id, hiddenT) else { continue }
-            let total = b.endDay - b.startDay + 1 // inclusive number of days the band covers
-            for o in occurrenceDates(YMD(b.year, b.month, b.startDay), r, year) {
-                // A shifted occurrence can run past the end of its start month — render one bar PER month
-                // it spans (Jan 30–Feb 2 → a Jan 30–31 bar AND a Feb 1–2 bar) instead of clamping it flat
-                // at the boundary. All segments share the occurrence's start-date key; tail segments get a
-                // distinct box id via SEGMENT_MARKER (ignored by sourceId, stripped by occurrenceKey).
-                let key = occKey(b.id, o)
-                var y = year, m = o.month, d = o.day, left = total, seg = 0
-                while left > 0, y == year { // stop at the year edge (this cache is year-scoped)
-                    let dim = daysInMonth(y, m)
-                    let daysHere = min(left, dim - d + 1)
-                    let segId = seg == 0 ? key : "\(key)\(SEGMENT_MARKER)\(seg)"
-                    out.append(BandEvent(id: segId, year: year, month: m, track: b.track,
-                                         startDay: d, endDay: d + daysHere - 1, title: b.title, color: b.color))
-                    badgeMap[segId] = badges(b.id, recurrent: true, promoted: false)
-                    left -= daysHere
-                    if m == 11 {
-                        m = 0; y += 1
-                    } else {
-                        m += 1
+            let total = b.endDay - b.startDay + 1
+            guard total > 0 else { continue }
+            let lookback = total > 1 ? 1 + (total - 2) / 365 : 0
+            let base = YMD(b.year, b.month, b.startDay)
+            for originYear in max(b.year, year - lookback) ... year {
+                for occurrence in occurrenceDates(base, r, originYear) {
+                    guard let visible = visibleSpan(occurrence, days: total) else { continue }
+                    let key = occKey(b.id, occurrence)
+                    var m = visible.month, d = visible.day, left = visible.length, seg = visible.segment
+                    while left > 0, m < 12 {
+                        let daysHere = min(left, daysInMonth(year, m) - d + 1)
+                        let segId = seg == 0 ? key : "\(key)\(SEGMENT_MARKER)\(seg)"
+                        out.append(BandEvent(id: segId, year: year, month: m, track: b.track,
+                                             startDay: d, endDay: d + daysHere - 1, title: b.title, color: b.color))
+                        badgeMap[segId] = badges(b.id, recurrent: true, promoted: false)
+                        left -= daysHere
+                        m += 1; d = 1; seg += 1
                     }
-                    d = 1; seg += 1
                 }
             }
         }
@@ -352,9 +375,7 @@ extension CalendarEngine {
         // hide/exdate checks stay on the STORED anchor-tz date, so selection sync and per-occurrence
         // hides keep matching the source item.
         func localYMD(_ ymd: YMD, _ hour: CGFloat, _ anchor: String?) -> YMD {
-            guard let anchor,
-                  !DeadlineTZ.sameOffset(anchor, mainTz, at: DeadlineTZ.instant(ymd.year, ymd.month, ymd.day, hour))
-            else { return ymd }
+            guard let anchor, DeadlineTZ.iana(anchor) != DeadlineTZ.iana(mainTz) else { return ymd }
             let w = DeadlineTZ.convertWall(ymd.year, ymd.month, ymd.day, hour, from: anchor, to: mainTz)
             return YMD(w.year, w.month, w.day)
         }
@@ -470,54 +491,40 @@ extension CalendarEngine {
         return withPreview(items, { $0.id }, { $0.color = $1 })
     }
 
-    /// Re-express a stored (anchor-tz) timed event as a DISPLAY copy in the current main tz: the start
-    /// date/time is converted (normalized across midnight, so year/month/day may change), and the end
-    /// preserves the original duration — so `endHour` may exceed 24 for a span that now crosses midnight
-    /// (the renderer splits it; see cross-midnight handling). A nil anchor (demo/sample data) is treated
-    /// as already-in-main-tz → identity. The id and anchorTz are preserved (hit-testing + secondary label).
+    /// Display copies preserve the source id and zone. Resolve each endpoint so edits across clock
+    /// changes match the times in the invitation. A nil anchor means an already-local demo item.
     public func displayEvent(_ e: TimedEvent) -> TimedEvent {
-        guard let anchor = e.anchorTz,
-              !DeadlineTZ.sameOffset(anchor, mainTz, at: DeadlineTZ.instant(e.year, e.month, e.day, e.startHour))
-        else { return e }
-        let dur = max(0, e.endHour - e.startHour)
-        let w = DeadlineTZ.convertWall(e.year, e.month, e.day, e.startHour, from: anchor, to: mainTz)
-        var out = e
-        out.year = w.year; out.month = w.month; out.day = w.day
-        out.startHour = w.hour; out.endHour = w.hour + dur
-        return out
+        guard let anchor = e.anchorTz else { return e }
+        return convertedEvent(e, from: anchor, to: mainTz)
     }
 
-    /// The deadline analog: convert the single moment into the main tz (day/month/year normalized).
-    public func displayDeadline(_ d: Deadline) -> Deadline {
-        guard let anchor = d.anchorTz,
-              !DeadlineTZ.sameOffset(anchor, mainTz, at: DeadlineTZ.instant(d.year, d.month, d.day, d.hour))
-        else { return d }
-        let w = DeadlineTZ.convertWall(d.year, d.month, d.day, d.hour, from: anchor, to: mainTz)
-        var out = d
-        out.year = w.year; out.month = w.month; out.day = w.day; out.hour = w.hour
-        return out
-    }
-
-    /// Inverse of `displayEvent`: fold a DISPLAY (main-tz) event back into its stored anchor zone. Mouse
-    /// drags work in the on-screen (main-tz) grid, so a moved/resized event is converted back here before
-    /// it's written to `items.events`. Preserves the anchorTz and the (tz-invariant) duration.
+    /// Convert a drag on the display grid back to the source clock before saving.
     func anchorEvent(_ e: TimedEvent) -> TimedEvent {
-        guard let anchor = e.anchorTz,
-              !DeadlineTZ.sameOffset(anchor, mainTz, at: DeadlineTZ.instant(e.year, e.month, e.day, e.startHour))
-        else { return e }
-        let dur = max(0, e.endHour - e.startHour)
-        let w = DeadlineTZ.convertWall(e.year, e.month, e.day, e.startHour, from: mainTz, to: anchor)
+        guard let anchor = e.anchorTz else { return e }
+        return convertedEvent(e, from: mainTz, to: anchor)
+    }
+
+    private func convertedEvent(_ e: TimedEvent, from: String, to: String) -> TimedEvent {
+        let w = DeadlineTZ.convertRange(e.year, e.month, e.day, e.startHour, e.endHour, from: from, to: to)
         var out = e
         out.year = w.year; out.month = w.month; out.day = w.day
-        out.startHour = w.hour; out.endHour = w.hour + dur
+        out.startHour = w.start; out.endHour = w.end
         return out
+    }
+
+    public func displayDeadline(_ d: Deadline) -> Deadline {
+        guard let anchor = d.anchorTz else { return d }
+        return convertedDeadline(d, from: anchor, to: mainTz)
     }
 
     func anchorDeadline(_ d: Deadline) -> Deadline {
-        guard let anchor = d.anchorTz,
-              !DeadlineTZ.sameOffset(anchor, mainTz, at: DeadlineTZ.instant(d.year, d.month, d.day, d.hour))
-        else { return d }
-        let w = DeadlineTZ.convertWall(d.year, d.month, d.day, d.hour, from: mainTz, to: anchor)
+        guard let anchor = d.anchorTz else { return d }
+        return convertedDeadline(d, from: mainTz, to: anchor)
+    }
+
+    private func convertedDeadline(_ d: Deadline, from: String, to: String) -> Deadline {
+        guard DeadlineTZ.iana(from) != DeadlineTZ.iana(to) else { return d }
+        let w = DeadlineTZ.convertWall(d.year, d.month, d.day, d.hour, from: from, to: to)
         var out = d
         out.year = w.year; out.month = w.month; out.day = w.day; out.hour = w.hour
         return out
@@ -538,10 +545,18 @@ extension CalendarEngine {
         // When an anchor equals the main tz (the common case) conversion is the identity, so a neighbor
         // event just converts back to its own year and is dropped here — same result as the old filter.
         let hiddenT = Self.hiddenTagKeys // View ▸ Filter by Tags
+        var fromDecember: [TimedEvent] = []
         func take(_ e: TimedEvent, _ badge: EventBadges) {
             let d = displayEvent(e)
-            guard d.year == year, tagVisible(d.id, hiddenT) else { return }
-            out.append(d); badgeMap[d.id] = badge
+            if d.year == year {
+                guard tagVisible(d.id, hiddenT) else { return }
+                out.append(d); badgeMap[d.id] = badge
+            } else if d.year == year - 1, d.month == 11, d.endHour > CGFloat(32 - d.day) * 24,
+                      tagVisible(d.id, hiddenT) {
+                // The whole item belongs to December. Its January segments belong to this year's
+                // hit-test index, even when the caller has not yet loaded December for drawing.
+                fromDecember.append(d)
+            }
         }
         for e in items.events where abs(e.year - year) <= 1 {
             if baseHidden(occDate(YMD(e.year, e.month, e.day)), repeatOf(e.id)) {
@@ -582,11 +597,13 @@ extension CalendarEngine {
         // is split into per-day CLAMPED segment copies so its tail is hit-testable + packs on the next day,
         // matching how the overlay renders it. `out` itself stays whole (search / scroll want the full span).
         var byDay: [Int: [TimedEvent]] = [:]
-        for e in out {
-            for s in timedSegments(e) {
+        func index(_ e: TimedEvent) {
+            for s in timedSegments(e) where s.event.year == year {
                 byDay[s.event.month * 100 + s.event.day, default: []].append(s.event)
             }
         }
+        for event in out { index(event) }
+        for event in fromDecember { index(event) }
         caches.event = caches.event.filter { $0.value.gen == caches.editGen }
         caches.event[year] = (caches.editGen, out, badgeMap, byDay)
         return (out, badgeMap, byDay)

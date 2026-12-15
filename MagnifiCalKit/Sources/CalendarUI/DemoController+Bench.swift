@@ -58,7 +58,8 @@ extension DemoController {
         let hover = ProcessInfo.processInfo.environment["CC_BENCH_HOVER"] != nil
         var hoverStep = 0
         for target in [11, 0] { // Jan → Dec, then back to Jan
-            motion.begin(target == 11 ? "year-down" : "year-up")
+            let to: CGFloat = target == 11 ? yearMaxScroll(engine.viewport) : 0
+            motion.track(target == 11 ? "year-down" : "year-up", from: engine.scrollY, to: to) { engine.scrollY }
             engine.demoScrollYearToMonth(target)
             while !engine.demoYearScrollSettled { // keep the render loop awake through the glide
                 engine.wake()
@@ -98,7 +99,7 @@ extension DemoController {
         // through the SAME setYearScroll mirror a real trackpad drives, so it stays representative.
         let steps = max(2, ProcessInfo.processInfo.environment["CC_BENCH_FLING_STEPS"].flatMap { Int($0) } ?? 120)
         for (from, to) in [(CGFloat(0), maxY), (maxY, CGFloat(0))] { // fast down, fast up
-            motion.begin(to > from ? "fling-down" : "fling-up")
+            motion.track(to > from ? "fling-down" : "fling-up", from: from, to: to) { engine.scrollY }
             engine.beginYearScrollGesture()
             for i in 0 ... steps {
                 let t = CGFloat(i) / CGFloat(steps)
@@ -162,7 +163,7 @@ extension DemoController {
                     engine.wake(); try? await pause(Self.frameStep)
                 }
             }
-            motion.begin(to > from ? "month-next" : "month-previous")
+            motion.track(.month, from: from, to: to, engine: engine)
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 let y = (CGFloat(from) + CGFloat(to - from) * t) * pageH
@@ -220,7 +221,7 @@ extension DemoController {
         let leg = fwd + fwd.reversed().map { ($0.1, $0.0) }
         for (from, to) in leg + leg + leg {
             engine.beginWeekGesture()
-            motion.begin(to > from ? "week-next" : "week-previous")
+            motion.track(.week, from: from, to: to, engine: engine)
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 let x = (CGFloat(from) + CGFloat(to - from) * t) * 7 * dayW
@@ -288,7 +289,10 @@ extension DemoController {
         } else {
             for _ in 0 ..< 6 { // 3 full open/close cycles
                 engine.toggleDashPin()
-                motion.begin(engine.dashPinned ? "dashboard-open" : "dashboard-close")
+                let open = engine.dashPinned
+                motion.track(open ? "dashboard-open" : "dashboard-close", from: open ? 0 : 1, to: open ? 1 : 0) {
+                    engine.dashPin
+                }
                 // Keep the render loop awake through the 0.3s tween + a short settle (the wake loop
                 // is what a real ⌘B gets from the tween's own animation pump). The MOVING window
                 // records only the tween itself — deferred content that fills in on the settled
@@ -438,7 +442,7 @@ extension DemoController {
         for (from, to) in legs + legs {
             let dayW = max(1, engine.daily.frac * (size.width - Layout.labelW))
             engine.beginDayGesture()
-            motion.begin(to > from ? "day-next" : "day-previous")
+            motion.track(.day, from: from, to: to, engine: engine)
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 let x = (CGFloat(from) - 1 + CGFloat(to - from) * t) * dayW
@@ -721,6 +725,7 @@ extension DemoController {
         let hz = window?.screen?.maximumFramesPerSecond ?? NSScreen.main?.maximumFramesPerSecond ?? 60
         out["scene"] = CalendarEngine.demoScene
         out["size_points"] = [Int(size.width), Int(size.height)]
+        out["setup"] = BenchMotion.setup(viewport: engine?.viewport)
         out["environment"] = Self.isBackgroundBench ? "mac-background" : "mac-window"
         out["visible_at_end"] = window?.occlusionState.contains(.visible) ?? false
         let budget = 1000 / Double(hz > 0 ? hz : 60)

@@ -30,6 +30,7 @@ struct PhoneCalendarView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("cc.fpsHUD") private var hudPref = false // same key as the Mac's Developer toggle
     @State private var sheetItem: SheetItem?
+    @State private var savedTarget: (calendar: String, id: String)?
     @State private var draft: CalendarEntryDraft?
     @State private var showSearch = false
     @State private var showCalendars = false
@@ -76,12 +77,22 @@ struct PhoneCalendarView: View {
         }
         .background(theme.bg.ignoresSafeArea())
         .sheet(item: $sheetItem, onDismiss: {
-            engine.select(nil)
+            // Wait until both sheets close. The original box may have moved to
+            // another year or been a continuation that no longer exists.
+            if let savedTarget, savedTarget.calendar == engine.activeCalendarId,
+               engine.itemExists(sourceId(of: savedTarget.id)) {
+                engine.revealAndSelect(id: savedTarget.id)
+            } else {
+                engine.select(nil)
+            }
+            savedTarget = nil
             withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
                 canvasLift = 0
             }
         }) { item in
-            PhoneEventSheet(engine: engine, boxId: item.id, theme: theme)
+            PhoneEventSheet(engine: engine, boxId: item.id, theme: theme) { savedID in
+                savedTarget = (engine.activeCalendarId, savedID)
+            }
         }
         .sheet(isPresented: dashboardSheet, onDismiss: {
             guard let nav = pendingNav else { return }

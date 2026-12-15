@@ -14,6 +14,7 @@ struct MobileEntryEditor: View {
     @State private var error: String?
     @State private var discarding = false
     @State private var importing = false
+    @State private var choosingZone = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @FocusState private var focus: Bool
@@ -100,6 +101,9 @@ struct MobileEntryEditor: View {
                     focus = true
                 }
             }
+            .navigationDestination(isPresented: $choosingZone) {
+                MobileTimeZonePicker(selection: $draft.zone, wallClock: draft.start)
+            }
             .alert("Discard this draft?", isPresented: $discarding) {
                 Button("Discard changes", role: .destructive) { dismiss() }
                 Button("Keep editing", role: .cancel) {}
@@ -168,13 +172,47 @@ struct MobileEntryEditor: View {
                 if draft.kind == .timed {
                     DatePicker("Ends", selection: $draft.end)
                 }
-                LabeledContent("Time zone", value: draft.zone.replacingOccurrences(of: "_", with: " "))
+                Button {
+                    // End title editing before navigation can remember it as the first responder.
+                    focus = false
+                    choosingZone = true
+                } label: {
+                    HStack {
+                        LabeledContent("Time zone", value: draft.zone.replacingOccurrences(of: "_", with: " "))
+                        Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("entry-zone")
             }
         } footer: {
             if draft.kind == .band {
                 Text("The last day is included.")
+            } else if let preview = calendarTime {
+                Text(preview)
+                    .accessibilityIdentifier("entry-local-time")
             }
         }
+    }
+
+    private var calendarTime: String? {
+        let view = engine.mainTz
+        guard DeadlineTZ.iana(draft.zone) != DeadlineTZ.iana(view),
+              let start = DeadlineTZ.resolvedInstant(draft.start, in: draft.zone) else { return nil }
+        let calendar = DeadlineTZ.calendar(view)
+        var full = Date.FormatStyle(date: .abbreviated, time: .shortened)
+        full.calendar = calendar
+        full.timeZone = calendar.timeZone
+        var result = start.formatted(full)
+        if draft.kind == .timed, let end = DeadlineTZ.resolvedInstant(draft.end, in: draft.zone) {
+            var endStyle = Date.FormatStyle(date: calendar.isDate(start, inSameDayAs: end) ? .omitted : .abbreviated,
+                                            time: .shortened)
+            endStyle.calendar = calendar
+            endStyle.timeZone = calendar.timeZone
+            result += " – " + end.formatted(endStyle)
+        }
+        return "On your calendar, \(result) (\(DeadlineTZ.shortLabel(view, at: start)))."
     }
 
     private var repeatSection: some View {
@@ -242,6 +280,66 @@ struct MobileEntryEditor: View {
             dismiss()
             onSave(id)
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct MobileTimeZonePicker: View {
+    @Binding var selection: String
+    let wallClock: Date?
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var searching = false
+    @State private var choices: [CalendarTimezones.Zone] = []
+
+    private var matches: [CalendarTimezones.Zone] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return choices }
+        return choices.filter {
+            $0.label.localizedStandardContains(term) || $0.id.localizedStandardContains(term)
+        }
+    }
+
+    var body: some View {
+        let zones = matches
+        List {
+            Section {
+                ForEach(zones) { zone in
+                    Button {
+                        searching = false
+                        selection = zone.id
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(zone.label).foregroundStyle(.primary)
+                            Spacer()
+                            if selection == zone.id { Image(systemName: "checkmark") }
+                        }
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("zone-" + zone.id)
+                    .accessibilityAddTraits(selection == zone.id ? .isSelected : [])
+                }
+            } header: {
+                if query.isEmpty {
+                    Text(wallClock == nil
+                        ? "The calendar shows times in this zone. Saved events keep their original time zones."
+                        : "Changing the time zone keeps the dates and clock times you entered.")
+                        .textCase(nil)
+                }
+            }
+        }
+        .overlay {
+            if zones.isEmpty, !choices.isEmpty { ContentUnavailableView.search(text: query) }
+        }
+        .navigationTitle("Time zone")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "City or time zone")
+        .autocorrectionDisabled()
+        .task {
+            choices = CalendarTimezones.choices(forWallClock: wallClock, including: selection)
+        }
     }
 }
 

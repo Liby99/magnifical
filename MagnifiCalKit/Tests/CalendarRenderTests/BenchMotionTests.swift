@@ -1,3 +1,4 @@
+import CalendarEngine
 import CalendarRender
 import XCTest
 
@@ -95,5 +96,45 @@ final class BenchMotionTests: XCTestCase {
         XCTAssertNil(motion.results(budgetMs: .nan))
         motion.reset()
         XCTAssertNil(motion.results(budgetMs: 10))
+    }
+
+    func testProgressUsesRealPositionThroughDwellAndClipsZoomWithTiming() throws {
+        let motion = BenchMotion()
+        var position: CGFloat = 8
+        motion.track("previous", from: 8, to: 4, at: 1) { position }
+        for (time, x) in [(1.01, 8), (1.02, 7), (1.02, 6), (1.04, 5), (1.06, 4)] {
+            position = CGFloat(x)
+            motion.tick(at: time, zoom: time > 1.05 ? 3 : 2)
+        }
+        motion.end(limit: 0.05, at: 1.08)
+        position = 5 // driver snapped back after the mirror reached the correct page
+        motion.begin("next", at: 2)
+        position = 6
+        motion.end(at: 2.05)
+        let result = try XCTUnwrap(motion.results(budgetMs: 10))
+        let phases = try XCTUnwrap(result["phases"] as? [[String: Any]])
+        XCTAssertEqual(phases[0]["progress"] as? [Double], [0, 0.25, 0.75])
+        XCTAssertEqual(phases[0]["zoom_range"] as? [Double], [2, 2])
+        XCTAssertEqual(phases[0]["stop_progress"] as? Double, 1)
+        XCTAssertEqual(phases[0]["settled_progress"] as? Double, 0.75)
+        XCTAssertNil(phases[1]["progress"])
+    }
+
+    func testOneCallbackPerFrozenAnimationCycleOnMac() throws {
+        let before = (RenderLoopClock.enabled, RenderLoopClock.generation)
+        defer { (RenderLoopClock.enabled, RenderLoopClock.generation) = before }
+        RenderLoopClock.enabled = true
+        let motion = BenchMotion()
+        motion.begin("scroll", at: 1)
+        motion.tick(at: 1.01)
+        motion.tick(at: 1.02)
+        motion.tick(at: 1.03)
+        RenderLoopClock.generation &+= 1
+        motion.tick(at: 1.04)
+        motion.end(at: 1.045)
+        let result = try XCTUnwrap(motion.results(budgetMs: 10))
+        let phases = try XCTUnwrap(result["phases"] as? [[String: Any]])
+        XCTAssertEqual(phases[0]["tick_offsets_ms"] as? [Double], [10, 40])
+        XCTAssertEqual(phases[0]["estimated_missed_refreshes"] as? Int, 2)
     }
 }

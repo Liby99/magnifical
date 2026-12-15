@@ -89,7 +89,13 @@ struct ProviderClient: Sendable {
         switch status {
         case 200 ... 299:
             if method == "DELETE" {
+                guard status == 204 else { throw ProviderFailure.uncertain }
                 return [:]
+            }
+            // 202 is pending and 206 is partial, even if the body resembles a
+            // complete calendar page or a successful patch response.
+            guard status == 200 || (method == "POST" && status == 201) else {
+                throw method == "GET" ? ProviderFailure.incomplete : ProviderFailure.uncertain
             }
             guard let result = try? JSONSerialization.jsonObject(with: data) as? Object else {
                 throw method == "GET" ? ProviderFailure.invalidResponse : ProviderFailure.uncertain
@@ -143,6 +149,9 @@ struct ProviderClient: Sendable {
         var visited = Set<URL>()
         while visited.count < 1000 && visited.insert(page).inserted {
             let result = try await request(page)
+            // A cancelled URL request can still deliver its final page. Discard it
+            // before decoding occurrences or committing any continuation cursor.
+            try Task.checkCancellation()
             let google = provider == .google
             let next = result[google ? "nextPageToken" : "@odata.nextLink"]
             let last = result[google ? "nextSyncToken" : "@odata.deltaLink"]

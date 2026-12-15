@@ -1,4 +1,5 @@
 #if targetEnvironment(simulator)
+    import UIKit
     import XCTest
 
     /// Always launch with a disposable synthetic store. Never use a signed-in calendar.
@@ -8,6 +9,7 @@
 
         override func setUp() async throws {
             continueAfterFailure = false
+            XCUIDevice.shared.orientation = .portrait
             app.launchEnvironment["CC_DEMO"] = "bench-idle"
             app.launchEnvironment["CC_BENCH_PAYLOAD"] = "empty"
             app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -16,7 +18,7 @@
         }
 
         private func capture(_ name: String) {
-            let shot = XCTAttachment(screenshot: app.screenshot())
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             shot.name = name
             shot.lifetime = .keepAlways
             add(shot)
@@ -86,6 +88,30 @@
             capture("Offline accounts")
         }
 
+        private func dismissTabletExport(_ kind: String) {
+            // The two-column iPad picker can reopen in a tag or read-only folder without
+            // a Save button. Its filename distinguishes a fresh export from a stale sheet.
+            let filename = app.textFields["DOCPicker.filenameTextField"].firstMatch
+            XCTAssertTrue(filename.waitForExistence(timeout: 10))
+            let expected = kind == "calendar" ? ["invite", "invite.ics"] : ["invitation", "invitation.eml"]
+            let name = filename.value as? String ?? ""
+            XCTAssertTrue(expected.contains(name), "Files proposed '\(name)' for the \(kind) export")
+            capture("Export " + kind)
+
+            // Files lives in a separate process. Its top-left Cancel reports a valid
+            // frame even when XCTest reports both it and the covered composer as unhittable.
+            let controls = app.buttons.matching(identifier: "Cancel").allElementsBoundByAccessibilityElement
+            let frames = controls.map(\.frame).filter { !$0.isEmpty }
+            guard let close = frames.min(by: { $0.minY < $1.minY }) else {
+                XCTFail("Missing Files picker close button")
+                return
+            }
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: close.midX - app.frame.minX, dy: close.midY - app.frame.minY)).tap()
+            XCTAssertTrue(filename.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["invite-export-email"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
+
         func testInvitationReviewAndExport() {
             tap("new-event")
             title("Ferry")
@@ -108,6 +134,10 @@
             capture("Invitation review")
             for kind in ["calendar", "email"] {
                 tap("invite-export-" + kind)
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    dismissTabletExport(kind)
+                    continue
+                }
                 let save = app.buttons["Save"].firstMatch
                 XCTAssertTrue(save.waitForExistence(timeout: 10))
                 capture("Export " + kind)
@@ -122,6 +152,100 @@
             tap("Cancel")
             tap("Discard")
             XCTAssertTrue(app.buttons["entry-edit"].waitForExistence(timeout: 5))
+        }
+
+        func testPhoneRotationPreservesDraftAndControls() throws {
+            try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires an iPhone destination")
+            defer { XCUIDevice.shared.orientation = .portrait }
+            let portrait = app.frame
+            XCTAssertGreaterThan(portrait.height, portrait.width)
+            let landscape = CGRect(
+                origin: portrait.origin,
+                size: CGSize(width: portrait.height, height: portrait.width)
+            )
+            func checkToolbar() {
+                for id in ["today", "dashboard", "calendar-more", "new-event"] {
+                    let button = app.buttons[id].firstMatch
+                    XCTAssertTrue(button.waitForExistence(timeout: 4))
+                    XCTAssertTrue(button.isHittable)
+                    XCTAssertTrue(app.frame.contains(button.frame))
+                    XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+                    XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+                }
+            }
+            checkToolbar()
+            capture("Portrait controls")
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(app.wait(for: \.frame, toEqual: landscape, timeout: 6))
+            checkToolbar()
+            capture("Landscape controls")
+            tap("new-event")
+            // A new draft already focuses its title. In compact landscape a second tap
+            // during the keyboard animation can hit a QuickType suggestion instead.
+            let field = app.descendants(matching: .any)["entry-title"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.typeText("Harbor walk")
+            XCTAssertEqual(field.value as? String, "Harbor walk")
+            capture("Landscape draft")
+            XCUIDevice.shared.orientation = .portrait
+            XCTAssertTrue(app.wait(for: \.frame, toEqual: portrait, timeout: 6))
+            XCTAssertEqual(field.value as? String, "Harbor walk")
+            tap("entry-save")
+            find("Harbor")
+            XCTAssertTrue(app.buttons["entry-edit"].waitForExistence(timeout: 5))
+            XCUIDevice.shared.orientation = .landscapeRight
+            XCTAssertTrue(app.wait(for: \.frame, toEqual: landscape, timeout: 6))
+            XCTAssertTrue(app.staticTexts["Harbor walk"].firstMatch.waitForExistence(timeout: 5))
+            capture("Landscape detail")
+            tap("entry-done")
+            checkToolbar()
+        }
+
+        func testCalendarAndEventTimeZones() {
+            func pick(_ link: String, city: String, zone: String) {
+                let button = app.buttons[link].firstMatch
+                if !button.waitForExistence(timeout: 2) || !button.isHittable {
+                    app.collectionViews.firstMatch.swipeUp()
+                }
+                tap(link)
+                let field = app.searchFields.firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 5))
+                field.tap()
+                field.typeText(city)
+                let choice = app.buttons["zone-" + zone]
+                XCTAssertTrue(choice.waitForExistence(timeout: 5))
+                capture("Time zone search " + city)
+                choice.tap()
+                XCTAssertTrue(button.waitForExistence(timeout: 5))
+                capture("Selected " + city)
+            }
+
+            tap("calendar-more")
+            tap("Calendars and sync")
+            pick("display-zone", city: "New York", zone: "America/New_York")
+            tap("Done")
+            tap("new-event")
+            title("Sakura meeting")
+            pick("entry-zone", city: "Tokyo", zone: "Asia/Tokyo")
+            let preview = app.staticTexts["entry-local-time"].firstMatch
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            XCTAssertTrue(preview.label.contains("On your calendar"))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+            if !app.frame.contains(preview.frame) { app.collectionViews.firstMatch.swipeUp() }
+            XCTAssertTrue(app.frame.contains(preview.frame))
+            capture("Tokyo preview")
+            tap("entry-save")
+            find("Sakura")
+            XCTAssertTrue(app.staticTexts["Sakura meeting"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Asia/Tokyo"))
+                .firstMatch.waitForExistence(timeout: 5))
+            capture("Saved meeting")
+            tap("entry-edit")
+            let row = app.buttons["entry-zone"].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            XCTAssertTrue((row.label + String(describing: row.value)).contains("Tokyo"))
+            tap("Cancel")
+            tap("entry-done")
         }
 
         func testDashboardNote() {

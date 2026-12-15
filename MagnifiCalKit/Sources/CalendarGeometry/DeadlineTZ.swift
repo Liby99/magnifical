@@ -20,6 +20,13 @@ public enum DeadlineTZ {
         return tz
     }
 
+    /// The calendar grid always uses Gregorian months and the selected display zone.
+    public static func calendar(_ zone: String) -> Calendar {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = TimeZone(identifier: iana(zone)) ?? .current
+        return value
+    }
+
     /// Short abbreviation shown in the "(ABBR HH:MM)" part; "AOE" keeps its own label.
     public static func shortLabel(_ tz: String, at date: Date) -> String {
         if tz == "AOE" {
@@ -46,24 +53,59 @@ public enum DeadlineTZ {
         offset(a, at: date) == offset(b, at: date)
     }
 
-    /// A floating wall-clock (y, 0-based month, d, fractional hour) as its UTC-encoded instant. Public
-    /// so callers can pick the DST-correct moment; `hour` may exceed 24 (a cross-midnight event's end).
+    /// Encode date-picker fields in GMT. This is a floating clock reading, not yet an instant in a zone.
     public static func instant(_ y: Int, _ m0: Int, _ d: Int, _ hour: CGFloat) -> Date {
         utcInstant(y, m0, d, hour)
     }
 
-    /// Re-express a wall-clock from zone `from` into zone `to`, DST-aware, normalizing across midnight so
-    /// the returned year/month/day are correct (e.g. 01:00 ET → 22:00 the PREVIOUS day PT). Identity when
-    /// the two zones share an offset. This is the single converter used by both display (anchor→main) and
-    /// write-back (main→anchor).
+    /// Resolve a floating local time before looking up any offsets. Foundation picks the first occurrence
+    /// of a repeated hour. Reject nonexistent times for edits and invitations, but keep legacy items visible.
+    public static func resolvedInstant(_ wall: Date, in zone: String, strict: Bool = true) -> Date? {
+        guard let timeZone = TimeZone(identifier: iana(zone)) else { return nil }
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = timeZone
+        let fields: Set<Calendar.Component> = [.year, .month, .day, .hour, .minute]
+        let components = utcCal.dateComponents(fields, from: wall)
+        guard let date = local.date(from: components),
+              !strict || local.dateComponents(fields, from: date) == components else { return nil }
+        return date
+    }
+
+    private static func asWall(_ date: Date, in zone: String) -> Date {
+        date.addingTimeInterval(Double(offset(zone, at: date)))
+    }
+
+    private static func parts(_ wall: Date) -> (year: Int, month: Int, day: Int, hour: CGFloat) {
+        let c = utcCal.dateComponents([.year, .month, .day, .hour, .minute], from: wall)
+        return (c.year ?? 1970, (c.month ?? 1) - 1, c.day ?? 1, CGFloat(c.hour ?? 0) + CGFloat(c.minute ?? 0) / 60)
+    }
+
+    /// Re-express an anchor wall clock in the display zone, normalizing hours across midnight.
     public static func convertWall(_ y: Int, _ m0: Int, _ d: Int, _ hour: CGFloat,
                                    from: String, to: String) -> (year: Int, month: Int, day: Int, hour: CGFloat) {
-        let base = utcInstant(y, m0, d, hour) // the wall-clock as a UTC-encoded instant
-        let delta = Double(offset(to, at: base) - offset(from, at: base))
-        let shifted = base.addingTimeInterval(delta) // same instant, expressed in `to`
-        let c = utcCal.dateComponents([.year, .month, .day, .hour, .minute], from: shifted)
-        let hr = CGFloat(c.hour ?? 0) + CGFloat(c.minute ?? 0) / 60
-        return (c.year ?? y, (c.month ?? 1) - 1, c.day ?? d, hr)
+        let wall = utcInstant(y, m0, d, hour)
+        guard iana(from) != iana(to) else { return parts(wall) }
+        let date = resolvedInstant(wall, in: from, strict: false) ?? wall
+        return parts(asWall(date, in: to))
+    }
+
+    /// Resolve endpoints independently. A local two-hour meeting can occupy one or three hours in UTC.
+    /// The end stays relative to the displayed start date, including when it passes midnight.
+    public static func convertRange(_ y: Int, _ m0: Int, _ d: Int, _ start: CGFloat, _ end: CGFloat,
+                                    from: String, to: String)
+        -> (year: Int, month: Int, day: Int, start: CGFloat, end: CGFloat) {
+        guard iana(from) != iana(to) else { return (y, m0, d, start, end) }
+        let a = utcInstant(y, m0, d, start), b = utcInstant(y, m0, d, end)
+        let first = resolvedInstant(a, in: from, strict: false) ?? a
+        let last = resolvedInstant(b, in: from, strict: false) ?? b
+        let local = asWall(first, in: to)
+        let c = parts(local)
+        var length = asWall(last, in: to).timeIntervalSince(local)
+        // The grid has a single row per clock hour. Keep a meeting inside a repeated hour tappable.
+        if length <= 0, end > start {
+            length = last > first ? last.timeIntervalSince(first) : b.timeIntervalSince(a)
+        }
+        return (c.year, c.month, c.day, c.hour, c.hour + CGFloat(length) / 3600)
     }
 
     /// Fractional-hour shift to add to a `mainTz` wall-clock hour to get the same instant's `altTz`
@@ -87,9 +129,9 @@ public enum DeadlineTZ {
     /// nil when the deadline has no distinct origin tz. `mainTz` is where `hour` is expressed.
     public static func originLabel(_ d: Deadline, mainTz: String) -> String? {
         guard let otz = d.originTz, otz != mainTz else { return nil }
-        let base = utcInstant(d.year, d.month, d.day, d.hour) // main-tz wall clock, UTC-encoded
-        // Same instant, re-expressed in the origin zone: shift by the offset delta (same trick the web uses).
-        let shifted = base.addingTimeInterval(Double(offset(otz, at: base) - offset(mainTz, at: base)))
+        let wall = utcInstant(d.year, d.month, d.day, d.hour)
+        let base = resolvedInstant(wall, in: mainTz, strict: false) ?? wall
+        let shifted = asWall(base, in: otz)
         let c = utcCal.dateComponents([.hour, .minute], from: shifted)
         return String(format: "%@ %02d:%02d", shortLabel(otz, at: base), c.hour ?? 0, c.minute ?? 0)
     }

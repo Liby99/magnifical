@@ -47,6 +47,18 @@ final class PhoneBenchTests: XCTestCase {
 
     // ── writeResults ───────────────────────────────────────────────────────────────────────
 
+    func testDeviceModelSurvivesReportEncodingWithAndWithoutSimulatorMetadata() throws {
+        let simulator = "iPad16,6"
+        let device = BenchMotion.mobileDevice(nil)
+        XCTAssertFalse(device.isEmpty)
+        XCTAssertEqual(BenchMotion.mobileDevice(""), device)
+        for model in [simulator, nil] {
+            let data = try JSONSerialization.data(withJSONObject: ["device": BenchMotion.mobileDevice(model)])
+            let decoded = try JSONDecoder().decode([String: String].self, from: data)
+            XCTAssertEqual(decoded["device"], model ?? device)
+        }
+    }
+
     func testWriteResultsProducesFilesAndPhoneKeys() throws {
         let runner = PhoneBenchRunner()
         runner.outputDir = tempDir()
@@ -73,6 +85,8 @@ final class PhoneBenchTests: XCTestCase {
             with: Data(contentsOf: runner.outputDir.appendingPathComponent("bench.json"))
         ) as? [String: Any]
         XCTAssertEqual(json?["hitches_over_33ms"] as? Int, 1)
+        let setup = try XCTUnwrap(json?["setup"] as? [String: Any])
+        XCTAssertFalse(try XCTUnwrap(setup["device"] as? String).isEmpty)
         let report = try XCTUnwrap(json?["motion"] as? [String: Any])
         XCTAssertEqual(report["max_ms"] as? Double, 50)
         let log = try String(contentsOf: runner.outputDir.appendingPathComponent("results.log"), encoding: .utf8)
@@ -195,6 +209,11 @@ final class PhoneBenchTests: XCTestCase {
         var turns: [CGFloat] = []
         await motion.runPinch(engine: engine, size: size, interrupt: true, steps: 8) { delay in
             if delay == 0.055 {
+                let now = Date()
+                _ = engine.sceneInput(at: now.addingTimeInterval(-delay), viewport: engine.viewport)
+                motion.tick(zoom: engine.z)
+                _ = engine.sceneInput(at: now, viewport: engine.viewport)
+                motion.tick(zoom: engine.z)
                 turns.append(engine.z)
             }
         }
@@ -204,5 +223,118 @@ final class PhoneBenchTests: XCTestCase {
         XCTAssertEqual(motion.moves.count, 6)
         let report = try XCTUnwrap(motion.results(budgetMs: 1000 / 120))
         XCTAssertEqual(report["interrupted_settles"] as? Int, 3)
+        let phases = try XCTUnwrap(report["phases"] as? [[String: Any]])
+        let releases = phases.filter { $0["phase"] as? String == "pinch-release" }
+        XCTAssertEqual(releases.count, 3)
+        for release in releases {
+            let zoom = try XCTUnwrap(release["release_zoom"] as? [CGFloat])
+            XCTAssertEqual(zoom[0], 1.68, accuracy: 0.001)
+            XCTAssertGreaterThan(zoom[1], zoom[0])
+            XCTAssertLessThan(zoom[1], 2)
+            XCTAssertEqual(release["reversal_shift_points"] as? [CGFloat], [0, 0])
+        }
+    }
+
+    func testWidePadReportsInapplicableHorizontalGesturesWithoutCreditingIdleFrames() async throws {
+        let saved = Layout.labelW
+        Layout.labelW = 44
+        defer { Layout.labelW = saved }
+        let engine = isolatedEngine()
+        let vp = Viewport(w: 1032, h: 1376, touch: TouchLayout(safeTop: 24, safeBottom: 20))
+        engine.setTouchViewport(vp)
+        let runner = PhoneBenchRunner()
+        runner.engine = engine
+        runner.size = CGSize(width: vp.w, height: vp.h)
+        runner.outputDir = tempDir()
+        runner.pauseScale = 0
+        for scene in ["bench-quarter-scroll", "bench-month-hscroll"] {
+            await runner.run(scene)
+            let json = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: runner.outputDir.appendingPathComponent("bench.json"))
+            ) as? [String: Any]
+            XCTAssertEqual(json?["scene"] as? String, scene)
+            XCTAssertEqual(json?["skipped"] as? String, "content_fits")
+            XCTAssertNil(json?["motion"])
+            XCTAssertNil(json?["avg_fps"])
+            let setup = try XCTUnwrap(json?["setup"] as? [String: Any])
+            XCTAssertEqual(setup["week_days"] as? Int, 7)
+            XCTAssertEqual(setup["safe_vertical_points"] as? [Int], [24, 20])
+            XCTAssertTrue(runner.motion.moves.isEmpty)
+        }
+    }
+
+    func testRepeatedPinchNeverPadsTheMeasuredLegWithStationaryFrames() async throws {
+        let engine = isolatedEngine()
+        let size = CGSize(width: 652, height: 1376)
+        engine.setTouchViewport(Viewport(w: size.width, h: size.height,
+                                         touch: TouchLayout(safeTop: 24, safeBottom: 20)))
+        for interrupted in [false, true] {
+            let motion = BenchMotion()
+            engine.demoGoToYear(centerMonth: 6)
+            var previous = engine.z
+            await motion.runPinch(engine: engine, size: size, interrupt: interrupted, steps: 36) { delay in
+                if delay == 0.008 {
+                    XCTAssertGreaterThan(abs(engine.z - previous), 0.001)
+                    motion.tick(zoom: engine.z)
+                }
+                previous = engine.z
+            }
+            let result = try XCTUnwrap(motion.results(budgetMs: 1000 / 120))
+            // No sceneInput ticks during the release. An armed tween is insufficient.
+            XCTAssertEqual(result["interrupted_settles"] as? Int, 0)
+            let phases = try XCTUnwrap(result["phases"] as? [[String: Any]])
+            let legs = phases.filter { $0["phase"] as? String != "pinch-release" }
+            XCTAssertEqual(legs.count, 6)
+            for leg in legs {
+                let progress = try XCTUnwrap(leg["progress"] as? [Double])
+                XCTAssertGreaterThan(progress.count, 5)
+                XCTAssertTrue(zip(progress, progress.dropFirst()).allSatisfy { $0 < $1 })
+                XCTAssertEqual(try XCTUnwrap(leg["stop_progress"] as? Double), 1, accuracy: 0.001)
+                XCTAssertEqual(try XCTUnwrap(leg["settled_progress"] as? Double), 1, accuracy: 0.001)
+            }
+            XCTAssertEqual(engine.z, 0, accuracy: 0.001)
+        }
+    }
+
+    func testBeginningReversePinchPreservesPendingSettleFrame() {
+        let previous = (Layout.labelW, Layout.mnameW, Layout.padLeft)
+        (Layout.labelW, Layout.mnameW, Layout.padLeft) = (44, 44, 0)
+        defer { (Layout.labelW, Layout.mnameW, Layout.padLeft) = previous }
+        for width: CGFloat in [402, 652, 1032] {
+            let engine = isolatedEngine()
+            engine.hasDailyDashboard = false
+            let vp = Viewport(w: width, h: width == 402 ? 874 : 1376,
+                              touch: TouchLayout(safeTop: 24, safeBottom: 20))
+            engine.setTouchViewport(vp)
+            engine.demoGoToWeek(month: 6, week: 2)
+            engine.demoGoToYear(centerMonth: 6)
+            engine.setYearScroll(clamp(yearFrame(6, vp, 0).bandY + Layout.monthH / 2 - vp.h / 2, 0, yearMaxScroll(vp)))
+            let anchor = CGPoint(x: vp.w / 2, y: vp.h / 2)
+            engine.demoMagnify(delta: 0, atView: anchor, began: true, ended: false)
+            let delta = engine.pinchDelta(ratio: pow(CGFloat(2), 1.68), spreadPerLevel: 2)
+            engine.demoMagnify(delta: delta, atView: anchor, began: false, ended: false)
+            engine.demoMagnify(delta: 0, atView: anchor, began: false, ended: true)
+            let t = Date().addingTimeInterval(-0.055)
+            _ = engine.sceneInput(at: t, viewport: vp)
+            var turning = engine.sceneInput(at: t.addingTimeInterval(0.055), viewport: vp)
+            XCTAssertGreaterThan(turning.z, 1.68)
+            XCTAssertLessThan(turning.z, 2)
+            engine.demoMagnify(delta: 0, atView: anchor, began: true, ended: false)
+            let after = engine.snapshotInput()
+            // cancelTween samples Date() on touch-down. Compare geometry at the
+            // same zoom to isolate any discontinuity from re-anchoring.
+            turning.z = after.z
+            let a = timelineInfo(turning), b = timelineInfo(after)
+            XCTAssertEqual(turning.focus, after.focus)
+            XCTAssertEqual(a.scroll, b.scroll, accuracy: 0.001)
+            XCTAssertEqual(a.tlTop, b.tlTop, accuracy: 0.001)
+            XCTAssertEqual(a.colW, b.colW, accuracy: 0.001)
+            XCTAssertEqual(
+                a.x0,
+                b.x0,
+                accuracy: 0.001,
+                "Window \(width) before \(turning.monthQX) after \(after.monthQX)"
+            )
+        }
     }
 }

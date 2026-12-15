@@ -265,7 +265,7 @@ extension CalendarEngine {
             return YMD(d.year, d.month, d.day)
         }
         if let e = items.events.first(where: { $0.id == id }) {
-            return YMD(year, e.month, e.day)
+            return YMD(e.year, e.month, e.day)
         }
         return nil
     }

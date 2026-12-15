@@ -211,12 +211,15 @@ final class ProviderSessionTests: XCTestCase {
 
     func testConfirmedWriteAndFailedReadbackDoNotEncourageDuplicateSave() async throws {
         let engine = makeEngine()
-        let fixture = try ProviderFixture(signIn + [visible, (200, calendar), (201, ["id": "new"]), (503, [:])])
+        let creation = ProviderEventDraft(start: Date(), end: Date().addingTimeInterval(3600))
+        let assigned = creation.id.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        let fixture = try ProviderFixture(signIn + [visible, (200, calendar), (201, ["id": assigned]), (503, [:])])
         let session = ProviderCalendarSession(engine: engine, vault: MemoryProviderVault(), transport: fixture)
         _ = await connect(session)
         let source = try XCTUnwrap(session.accounts.first?.calendars.first)
         await session.select(source)
         var edit = try session.newEvent(in: source, start: Date())
+        edit.draft = creation
         edit.draft.title = "Added"
         try await session.commit(edit)
         XCTAssertTrue(session.message?.contains("saved") == true)
@@ -414,14 +417,16 @@ extension ProviderSessionTests {
         await session.select(source)
         var creation = try session.newEvent(in: source, start: ProviderDates.instant("2026-12-08T18:00:00Z"))
         creation.draft.title = "Prototype"
-        try await session.commit(creation)
+        let createdID = try await session.commit(creation)
         let row = try XCTUnwrap(engine.displayEvents(for: 2026).first)
+        XCTAssertEqual(createdID, row.id)
         XCTAssertEqual(row.startHour, 13)
         XCTAssertEqual(engine.importedProvenance(row.id)?.label, "Microsoft Outlook")
         var edit = try session.editEvent(boxID: row.id)
         edit.draft.title = "Prototype review"
         edit.draft.location = "Studio"
-        try await session.commit(edit)
+        let changedID = try await session.commit(edit)
+        XCTAssertEqual(changedID, row.id)
         let changed = try XCTUnwrap(engine.externalSnapshots.first)
         XCTAssertEqual(changed.provider, .microsoft)
         XCTAssertEqual(changed.events.first?.boxID, row.id)
@@ -434,7 +439,9 @@ extension ProviderSessionTests {
             XCTAssertFalse(encoded.contains(secret))
         }
         let deletion = try session.editEvent(boxID: row.id)
-        try await session.commit(deletion, deleting: true)
+        let deletedID = try await session.commit(deletion, deleting: true)
+        XCTAssertNil(deletedID)
+        XCTAssertNil(session.message)
         XCTAssertTrue(engine.displayEvents(for: 2026).isEmpty)
         XCTAssertTrue(try XCTUnwrap(CalendarEngine(cloudReadOnly: true).externalSnapshots.first).events.isEmpty)
         let calls = await fixture.calls
@@ -498,5 +505,76 @@ extension ProviderSessionTests {
         }
         let calls = await fixture.calls
         XCTAssertTrue(calls.isEmpty)
+    }
+}
+
+extension ProviderSessionTests {
+    func testStaleWriteReadbackKeepsPreviousDisplayAndForcesFullReload() async throws {
+        for deleting in [false, true] {
+            let engine = makeEngine()
+            var updated = event
+            updated["summary"] = "Revised"
+            updated["etag"] = "\"2\""
+            let mutation: ProviderFixture.Reply = deleting ? (204, [:]) : (200, updated)
+            let current: ProviderFixture.Reply = (200, ["items": deleting ? [] : [updated], "nextSyncToken": "fresh"])
+            let fixture = try ProviderFixture(signIn + [visible, (200, calendar), (200, event), mutation,
+                                                        (200, ["items": [], "nextSyncToken": "stale"]), list, current])
+            let session = ProviderCalendarSession(engine: engine, vault: MemoryProviderVault(), transport: fixture)
+            _ = await connect(session)
+            let source = try XCTUnwrap(session.accounts.first?.calendars.first)
+            await session.select(source)
+            let before = engine.externalSnapshots
+            let id = try XCTUnwrap(before.first?.events.first?.boxID)
+            var edit = try session.editEvent(boxID: id)
+            edit.draft.title = "Revised"
+            let result = try await session.commit(edit, deleting: deleting)
+            XCTAssertNil(result)
+            XCTAssertEqual(session.problems[source.id], ProviderFailure.staleReadback.errorDescription)
+            XCTAssertEqual(engine.externalSnapshots, before)
+            XCTAssertThrowsError(try session.editEvent(boxID: id))
+            await session.refresh()
+            XCTAssertEqual(engine.externalSnapshots.first?.events.map(\.title), deleting ? [] : ["Revised"])
+            let calls = await fixture.calls
+            XCTAssertTrue(try XCTUnwrap(calls.last?.url?.query).contains("timeMin="))
+            XCTAssertEqual(calls.filter { $0.httpMethod == (deleting ? "DELETE" : "PATCH") }.count, 1)
+        }
+    }
+
+    func testMovingContinuationAcrossYearsReturnsOnlyTheVerifiedCanonicalBox() async throws {
+        let engine = CalendarEngine()
+        engine.syncMonitor.account = .connected("identity")
+        engine.mainTz = "America/New_York"
+        engine.year = 2026
+        var first = event
+        first["start"] = ["dateTime": "2026-12-31T23:00:00-05:00"]
+        first["end"] = ["dateTime": "2027-01-01T01:00:00-05:00"]
+        var moved = event
+        moved["start"] = ["date": "2028-03-11"]
+        moved["end"] = ["date": "2028-03-14"]
+        moved["etag"] = "\"2\""
+        let fixture = try ProviderFixture(signIn + [
+            (200, ["items": [first], "nextSyncToken": "initial"]),
+            (200, calendar), (200, first), (200, moved),
+            (200, ["items": [moved], "nextSyncToken": "complete"]),
+        ])
+        let session = ProviderCalendarSession(engine: engine, vault: MemoryProviderVault(), transport: fixture)
+        _ = await connect(session)
+        let source = try XCTUnwrap(session.accounts.first?.calendars.first)
+        await session.select(source)
+        let canonical = try XCTUnwrap(engine.imported.events.first?.id)
+        let continuation = try XCTUnwrap(engine.imported.events.last?.id)
+        XCTAssertNotEqual(continuation, canonical)
+        var edit = try session.editEvent(boxID: continuation)
+        edit.draft.allDay = true
+        edit.draft.start = try ProviderDates.day("2028-03-11")
+        edit.draft.end = try ProviderDates.day("2028-03-14")
+        let saved = try await session.commit(edit)
+        XCTAssertEqual(saved, canonical)
+        XCTAssertNil(session.message)
+        XCTAssertFalse(engine.itemExists(continuation))
+        XCTAssertTrue(engine.itemExists(canonical))
+        XCTAssertEqual(engine.imported.bands.first?.year, 2028)
+        try engine.revealAndSelect(id: XCTUnwrap(saved))
+        XCTAssertEqual(engine.selectedId, canonical)
     }
 }

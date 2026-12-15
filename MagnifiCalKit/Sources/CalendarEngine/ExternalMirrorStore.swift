@@ -21,7 +21,7 @@ struct ExternalMirrorRecord: Codable, Equatable, Sendable {
     var isValid: Bool {
         guard Self.validKey(calendarID), changedAt.timeIntervalSince1970.isFinite else { return false }
         guard let snapshot else { return generation > 0 }
-        guard snapshot.id == calendarID, Self.validKey(snapshot.accountID), snapshot.from < snapshot.to,
+        guard snapshot.id == calendarID, Self.validKey(snapshot.accountID), snapshot.validCoverage,
               snapshot.receivedAt == changedAt else { return false }
         var seen = Set<String>()
         return snapshot.events.allSatisfy { event in
@@ -43,23 +43,6 @@ struct ExternalMirrorRecord: Codable, Equatable, Sendable {
             return changedAt > other.changedAt
         }
         return revision.uuidString > other.revision.uuidString
-    }
-}
-
-extension ExternalCalendarSnapshot {
-    /// Keep previously fetched occurrences outside a narrower response window.
-    /// Missing occurrences inside it are authoritative deletions. A moved item
-    /// with the same opaque ID is always represented once.
-    func preservingOtherDates(from previous: Self?) -> Self {
-        guard let previous, previous.id == id, previous.accountID == accountID,
-              previous.provider == provider, previous.from < from || previous.to > to else { return self }
-        let keys = Set(events.map(\.id))
-        let retained = previous.events.filter {
-            ($0.end <= from || $0.start >= to) && !keys.contains($0.id)
-        }
-        return Self(provider: provider, accountID: accountID, calendarID: calendarID, title: title,
-                    receivedAt: receivedAt, from: min(from, previous.from), to: max(to, previous.to),
-                    events: events + retained)
     }
 }
 
@@ -133,10 +116,13 @@ struct ExternalMirrorStore {
                 generation += 1
             }
         }
+        let proposal = ExternalMirrorRecord(calendarID: snapshot.id, generation: generation, revision: UUID(),
+                                            changedAt: snapshot.receivedAt, snapshot: snapshot)
+        guard proposal.isValid else { return nil }
         let combined = snapshot.preservingOtherDates(from: old?.snapshot)
-        let record = ExternalMirrorRecord(calendarID: snapshot.id, generation: generation,
-                                          revision: UUID(), changedAt: snapshot.receivedAt, snapshot: combined)
-        guard record.isValid, write(record, pending: true) else { return nil }
+        let record = ExternalMirrorRecord(calendarID: snapshot.id, generation: generation, revision: proposal.revision,
+                                          changedAt: snapshot.receivedAt, snapshot: combined)
+        guard write(record, pending: true) else { return nil }
         return record
     }
 
@@ -160,20 +146,39 @@ struct ExternalMirrorStore {
                 }
                 return false
             }
-            guard incoming.supersedes(local.record) else {
+            let preferIncoming = incoming.supersedes(local.record)
+            if local.record.generation == incoming.generation,
+               let remote = incoming.snapshot, let here = local.record.snapshot {
+                guard remote.accountID == here.accountID, remote.provider == here.provider else {
+                    storageIssue = true
+                    return false
+                }
+                // A late, wider copy can fill a previously unfetched interval.
+                // Reconcile in both directions before comparing record versions.
+                let newer = preferIncoming ? remote : here
+                let older = preferIncoming ? here : remote
+                let combined = newer.preservingOtherDates(from: older)
+                let alreadyVisible = combined.sameDisplay(as: here)
+                if combined.sameDisplay(as: remote) {
+                    // Independent merges may have different transport revisions.
+                    let written = write(incoming, pending: false)
+                    return written && !alreadyVisible
+                }
+                if alreadyVisible {
+                    if !local.pending {
+                        write(local.record, pending: true)
+                    }
+                    return false
+                }
+                let merged = ExternalMirrorRecord(calendarID: incoming.calendarID, generation: incoming.generation,
+                                                  revision: UUID(), changedAt: combined.receivedAt, snapshot: combined)
+                return write(merged, pending: true)
+            }
+            guard preferIncoming else {
                 if !local.pending {
                     write(local.record, pending: true)
                 }
                 return false
-            }
-            if local.record.generation == incoming.generation,
-               let fresh = incoming.snapshot, let previous = local.record.snapshot {
-                let combined = fresh.preservingOtherDates(from: previous)
-                if combined != fresh {
-                    return write(ExternalMirrorRecord(calendarID: incoming.calendarID, generation: incoming.generation,
-                                                      revision: UUID(), changedAt: incoming.changedAt,
-                                                      snapshot: combined), pending: true)
-                }
             }
         }
         return write(incoming, pending: false)

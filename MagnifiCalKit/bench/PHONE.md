@@ -40,7 +40,7 @@ HUD), drive by hand. 60 Hz tints: green ≤ 19 ms p95, yellow > 19, red > 33.
 | `bench-quarter-scroll` | horizontal quarter strips — the phone's primary year gesture; leg 1 focus quarter, leg 2 all four | `CC_BENCH_FLING_STEPS` |
 | `bench-month-swipe` | vertical month page turns, Jun→Sep tour + revisits | `CC_BENCH_MONTHS`, `CC_BENCH_SWIPE_STEPS` (40), `CC_BENCH_SWIPE_GAP` (0.15) |
 | `bench-month-hscroll` | focused month's horizontal day-column scroll | `CC_BENCH_FLING_STEPS` |
-| `bench-week-swipe` | 3-day week-window turns + a timeline scroll leg | `CC_BENCH_WEEK_MONTH` (0), `CC_BENCH_WEEKS` (2,3), swipe knobs |
+| `bench-week-swipe` | 3-, 5- or 7-day week-window turns + timeline scrolling when available | `CC_BENCH_WEEK_MONTH` (0), `CC_BENCH_WEEKS` (2,3), swipe knobs |
 | `bench-day-swipe` | day page turns 15→17→15 ×2 | swipe knobs |
 | `bench-pinch-zoom` | continuous pinch year→day→year ×3 (`demoMagnify`) | |
 | `bench-pinch-interrupt` | fractional pinch toward week, release and reverse after 55 ms, repeated three times | |
@@ -160,6 +160,76 @@ Mac reports are marked in `environment` and are suitable for functional checks o
   subtracts one. Adaptive refresh and power limits can change the actual cadence.
 - `worst_500ms_fps` is the lowest callback rate in a complete half-second inside one
   gesture. It is omitted for shorter gestures. `interrupted_settles` should reach
-  three for `bench-pinch-interrupt`. Check it before trusting an interruption run.
+  three for `bench-pinch-interrupt`. The release must actually advance between its
+  two `release_zoom` readings. At reversal `reversal_shift_points` records the
+  horizontal and vertical displacement at identical zoom before any new input.
+  The checker flags a jump over half a point on either axis.
 - With `CC_PROF=1`, `gestureBegin` and `gestureEnd` mark each phase. The
   `2a_timedLayers` layer measures event packing and placement including label lookup.
+
+
+## Check progress and compare runs
+
+Use the saved JSON files directly. These commands run offline from `native/MagnifiCalKit`.
+
+```sh
+./scripts/bench_report.py --details /tmp/reports/*.json
+./scripts/bench_report.py --baseline /tmp/before/day-1.json --baseline /tmp/before/day-2.json \
+  --baseline /tmp/before/day-3.json /tmp/after/day-*.json
+python3 -B -m unittest discover -s scripts/tests
+```
+
+The checker verifies phase order, callbacks, zoom and interruptions. On layouts where all 31 days fit,
+the horizontal gestures report `SKIP` and cannot serve as timing baselines. Capture the same iPad with
+the dashboard docked or a narrower window to exercise the overflow path. A week that fits all 24 hours
+omits its two vertical legs. The horizontal week gestures still run.
+
+Version 2 measures actual engine progress on each callback. A value of 0 represents the starting
+position and 1 the requested destination in either direction. `stop_progress` samples the end of input
+and `settled_progress` checks again after the dwell. A skipped middle, reversal or missed landing fails.
+The pinches stop when they reach the target, including on the shorter return from an interrupted snap.
+On Mac, the six settled dashboard toggles also track actual panel progress.
+The motion trace counts at most one evaluation per engine animation clock cycle. Legacy
+`BenchStats` fields still use SwiftUI dates.
+
+For comparison use at least three runs of the **same scene** per revision, with the same machine,
+OS, refresh budget, fixture, build configuration, window, safe areas and benchmark options. The command
+checks these settings and rejects legacy captures for comparisons. `LEGACY` summaries still show the
+available metrics. Historical reports can lack travel data or zoom ranges.
+
+For each direction, compare the median across runs of the worst leg. A regression exits nonzero if
+an increase exceeds both `--tolerance` (20 percent by default) and a noise allowance. That allowance
+is one refresh period for first wait, longest gap or time frozen mid-gesture, a quarter period for
+p95, three estimated misses per second, two successive late intervals, or five percentage points
+of travel in one step. These are screening thresholds. Inspect the corresponding trace and verify
+physical presentation before making a performance claim.
+
+## Review adaptive frames offscreen on a Mac
+
+```sh
+frames=$(mktemp -d /tmp/magnifical-adaptive.XXXXXX)
+SWIFT_DETERMINISTIC_HASHING=1 swift run -j 2 -c release calendar-bench adaptive display "$frames"
+# Repeat on the other revision using another empty directory, then compare both directories.
+swift run -j 2 -c release calendar-bench compare "$before" "$after"
+```
+
+The adaptive sweep uses the real touch viewport and safe-area calculations. It centres July 15
+for a 402 × 874 phone and both iPad Pro portrait sizes, with the calendar at full width and
+beside a docked dashboard, plus the 1376 × 1032 landscape calendar. The 3-, 5- and 7-day week
+windows use the same date. This command also times week and day swipes. Timings cover only the
+event overlay body. The original `overlay` command retains its fixed geometry for historical runs.
+
+The 144 snapshots use the shared grid, events, deadline dots and labels, gutter and current-time
+layers. They exclude native navigation, the actual dashboard, system effects and the compositor.
+Use the same OS, time zone, locale, scale, toolchain, fixture and build mode for both captures.
+
+| PNG index | State |
+|---|---|
+| 0–5 | Month, 45% month turn, zoom 1.65, week, zoom 2.55, day |
+| 6–8 | Year, zoom 0.55, 85% month turn |
+| 9–11 | Half-week slide, half-day slide, following day at rest |
+
+Comparison requires matching nonempty capture sets, image geometry and pixels. Some runs
+vary by a single 8-bit channel unit along antialiased edges. Inspect the output, then use
+`--allow-rounding` only for those runs. It still rejects a change greater than one unit or
+a changed area greater than 0.01 percent of any image.

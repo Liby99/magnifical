@@ -34,7 +34,7 @@
                 response = ["access_token": "fixture", "expires_in": 3600, "token_type": "Bearer"]
             case ("GET", "calendarList"):
                 response = ["items": [["id": "work", "summary": "Studio", "accessRole": "owner", "primary": true],
-                                      ["id": "community", "summary": "Community", "accessRole": "reader"]]]
+                                      ["id": "club", "summary": "Community", "accessRole": "reader"]]]
             case ("GET", "events"):
                 response = [
                     "nextSyncToken": "cursor",
@@ -87,6 +87,7 @@
             XCTAssertTrue(calendar.canEdit)
             XCTAssertEqual(try session.editEvent(boxID: event.boxID).draft.title, "Design review")
             try await capture("accounts", ProviderCalendarsView(engine: engine))
+            try await capture("years", ProviderYearRefreshView(engine: engine, calendar: calendar))
             try await capture("editor", ProviderEventEditor(engine: engine, boxID: event.boxID))
             try await capture(
                 "creation",
@@ -107,7 +108,7 @@
                 .allowsHitTesting(false))
             let size = host.fittingSize
             XCTAssertGreaterThan(size.width, 400)
-            XCTAssertGreaterThan(size.height, 400)
+            XCTAssertGreaterThan(size.height, name == "years" ? 240 : 400)
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
                                   backing: .buffered, defer: true)
             window.contentView = host

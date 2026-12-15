@@ -120,7 +120,7 @@ extension CalendarEngine {
     ///   • year view  — zoom straight in.
     /// Cross-year always routes through the year with a SINGLE flip to today's year, then zooms in.
     public func goToToday() {
-        let c = Calendar.current.dateComponents([.year, .month, .day], from: now)
+        let c = displayedNow
         jumpToDay(c.year ?? year, (c.month ?? 1) - 1, c.day ?? 1)
     }
 
@@ -129,7 +129,7 @@ extension CalendarEngine {
     /// selectYear's flip; "day" reuses goToToday's lightest-path logic.
     public func goToCurrent(_ zoom: String) {
         wake()
-        let c = Calendar.current.dateComponents([.year, .month, .day], from: now)
+        let c = displayedNow
         let ty = c.year ?? year, tm = (c.month ?? 1) - 1, td = c.day ?? 1
         switch zoom.lowercased() {
         case "day":
@@ -156,6 +156,7 @@ extension CalendarEngine {
                 selectYear(ty)
             }
             focus = tm
+            daily.dom = td
             // Center TODAY's day column in its quarter strip (phone: the quarters overflow
             // horizontally; clamps to 0 — a no-op — wherever the quarter fits the viewport).
             if yearQX.indices.contains(tm / 3) {

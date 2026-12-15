@@ -85,7 +85,6 @@ final class CloudAccountSession {
             }
             return true
         }
-        engine.syncMonitor.isSyncing = false
         return false
     }
 }
@@ -96,7 +95,6 @@ extension CalendarEngine {
         cloudSession.invalidate()
         syncMonitor.account = .resolving
         refreshProviderCalendars()
-        syncMonitor.isSyncing = false
         flushPendingEdits()
         stopCloudSync()
         registrySync?.stop()

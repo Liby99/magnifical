@@ -1003,17 +1003,16 @@ extension CalendarEngine {
         switch level(z) {
         case 0: // year → month: focus the cursor's month; land the day on today (if that month) else the 1st.
             focus = cursor.blockMonth
-            let t = Calendar.current.dateComponents([.year, .month, .day], from: now)
+            let t = displayedNow
             let isCurMonth = (t.year == year) && ((t.month ?? 0) - 1 == cursor.blockMonth)
             cursor.blockDay = isCurMonth ? (t.day ?? 1) : 1
             ensureMonthVisible(cursor.blockMonth, animated: false) // instant; the zoom repositions immediately after
             tweenZ(to: 1)
         case 1: // month → week: focus the cursor's week; land the hour on now (if the week has today) else noon.
-            week = CGFloat(weekOfDate(year, focus, cursor.blockDay))
+            week = weekFor(dom: cursor.blockDay)
             daily.dom = cursor.blockDay
-            let t = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: now)
-            let weekHasToday = (t.year == year) && ((t.month ?? 0) - 1 == focus)
-                && weekOfDate(year, focus, t.day ?? 1) == weekOfDate(year, focus, cursor.blockDay)
+            let t = displayedNow
+            let weekHasToday = t.year == year && weekContains((t.month ?? 1) - 1, t.day ?? 1)
             cursor.blockHour = weekHasToday ? CGFloat(t.hour ?? 12) : 12 // land on the hour cell containing now
             tweenZ(to: 2)
         case 2: // week → day: same hour, on the cursor's day

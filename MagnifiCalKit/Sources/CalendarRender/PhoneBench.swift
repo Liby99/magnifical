@@ -106,9 +106,10 @@ public final class PhoneBenchRunner {
         await settle(0.8)
         begin()
         let maxY = max(0, yearMaxScroll(engine.viewport))
+        guard maxY > 0.001 else { return finish("bench-year-scroll", fits: true) }
         let steps = max(2, stepsOverride ?? envInt("CC_BENCH_FLING_STEPS") ?? 120)
         for (from, to) in [(CGFloat(0), maxY), (maxY, CGFloat(0))] {
-            motion.begin(to > from ? "year-down" : "year-up")
+            motion.track(to > from ? "year-down" : "year-up", from: from, to: to) { engine.scrollY }
             for i in 0 ... steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 engine.setYearScroll(from + (to - from) * t)
@@ -131,11 +132,14 @@ public final class PhoneBenchRunner {
         await settle(0.8)
         begin()
         let maxX = max(0, yearQuarterMaxX(engine.viewport))
+        guard maxX > 0.001 else { return finish("bench-quarter-scroll", fits: true) }
         let steps = max(2, stepsOverride ?? envInt("CC_BENCH_FLING_STEPS") ?? 120)
         let q0 = engine.chrome.focus / 3
         for leg in 0 ..< 2 {
             for (from, to) in [(CGFloat(0), maxX), (maxX, CGFloat(0))] {
-                motion.begin(leg == 0 ? "quarter-one" : "quarter-all")
+                motion.track(leg == 0 ? "quarter-one" : "quarter-all", from: from, to: to) {
+                    leg == 0 ? engine.yearQX[q0] : engine.yearQX.reduce(0, +) / 4
+                }
                 for i in 0 ... steps {
                     let t = CGFloat(i) / CGFloat(steps)
                     let x = from + (to - from) * t
@@ -178,7 +182,7 @@ public final class PhoneBenchRunner {
         }
         for (from, to) in pairs {
             engine.beginMonthGesture()
-            motion.begin(to > from ? "month-next" : "month-previous")
+            motion.track(.month, from: from, to: to, engine: engine)
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 engine.setMonthProgress((CGFloat(from) + CGFloat(to - from) * t) * pageH, pageH: pageH)
@@ -201,9 +205,10 @@ public final class PhoneBenchRunner {
         await settle(0.8)
         begin()
         let maxX = max(0, yearQuarterMaxX(engine.viewport)) // 31·yearDayW − grid width, same overflow math
+        guard maxX > 0.001 else { return finish("bench-month-hscroll", fits: true) }
         let steps = max(2, stepsOverride ?? envInt("CC_BENCH_FLING_STEPS") ?? 120)
         for (from, to) in [(CGFloat(0), maxX), (maxX, CGFloat(0))] {
-            motion.begin(to > from ? "month-right" : "month-left")
+            motion.track(to > from ? "month-right" : "month-left", from: from, to: to) { engine.monthQX }
             for i in 0 ... steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 engine.setMonthHScroll(from + (to - from) * t)
@@ -238,7 +243,7 @@ public final class PhoneBenchRunner {
         let leg = fwd + fwd.reversed().map { ($0.1, $0.0) }
         for (from, to) in leg + leg + leg {
             engine.beginWeekGesture()
-            motion.begin(to > from ? "week-next" : "week-previous")
+            motion.track(.week, from: from, to: to, engine: engine)
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 engine.setWeekProgress((CGFloat(from) + CGFloat(to - from) * t) * 7 * dayW, dayW: dayW)
@@ -251,8 +256,9 @@ public final class PhoneBenchRunner {
         }
         // Second leg: the hour timeline (the week view's other finger axis).
         let maxY = max(0, engine.timelineMaxScroll(atZ: 2))
+        guard maxY > 0.001 else { return finish("bench-week-swipe") }
         for (from, to) in [(CGFloat(0), maxY), (maxY, CGFloat(0))] {
-            motion.begin(to > from ? "hours-down" : "hours-up")
+            motion.track(to > from ? "hours-down" : "hours-up", from: from, to: to) { engine.tlScroll }
             for i in 0 ... steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 engine.setTlScroll(from + (to - from) * t)
@@ -280,7 +286,7 @@ public final class PhoneBenchRunner {
         let tour = [(15, 16), (16, 17), (17, 16), (16, 15), (15, 16), (16, 17), (17, 16), (16, 15)]
         for (from, to) in tour {
             engine.beginDayGesture()
-            motion.begin(to > from ? "day-next" : "day-previous")
+            motion.track(.day, from: from, to: to, engine: engine)
             for i in 0 ... steps {
                 let t = easeOutQuad(CGFloat(i) / CGFloat(steps))
                 engine.setDayProgress((CGFloat(from - 1) + CGFloat(to - from) * t) * dayW)
@@ -322,24 +328,30 @@ public final class PhoneBenchRunner {
         RenderProf.mark("benchBegin")
     }
 
-    private func finish(_ scene: String) {
+    private func finish(_ scene: String, fits: Bool = false) {
         RenderProf.mark("benchEnd")
         benchActive = false
-        writeResults(scene)
+        writeResults(scene, fits: fits)
     }
 
     /// Stats + console + files. Returns the dict for tests. Adds device-relative keys to
     /// the Mac-identical BenchStats payload: budget_ms and frames_over_budget (device-relative —
     /// hitches_over_33ms is kept as-is for cross-log comparability).
     @discardableResult
-    func writeResults(_ scene: String) -> [String: Any]? {
-        guard var out = BenchStats.results(frames: benchFrames, moves: motion.moves) else {
+    func writeResults(_ scene: String, fits: Bool = false) -> [String: Any]? {
+        var out: [String: Any]
+        if fits {
+            out = ["skipped": "content_fits", "range_points": 0]
+        } else if let stats = BenchStats.results(frames: benchFrames, moves: motion.moves) {
+            out = stats
+        } else {
             print("PhoneBench: \(scene) produced too few frames for stats")
             return nil
         }
         let deltas = zip(benchFrames.dropFirst(), benchFrames).map { $0 - $1 }.filter { $0 > 0 }
         out["scene"] = scene
         out["size_points"] = [Int(size.width), Int(size.height)]
+        out["setup"] = BenchMotion.setup(viewport: engine?.viewport)
         #if targetEnvironment(simulator)
             out["environment"] = "simulator"
         #elseif os(iOS)
@@ -348,6 +360,10 @@ public final class PhoneBenchRunner {
             out["environment"] = "host-test"
         #endif
         out["budget_ms"] = (budgetMs * 100).rounded() / 100
+        if scene == "bench-week-swipe", let engine {
+            let range = engine.timelineMaxScroll(atZ: 2)
+            out["timeline_range_points"] = range > 0.001 ? range : 0
+        }
         out["frames_over_budget"] = deltas.filter { $0 > budgetMs / 1000 + 0.0005 }.count
         out["motion"] = motion.results(budgetMs: budgetMs) { [weak engine] start, end in
             engine?.sleepOverlap(start, end) ?? 0
@@ -356,7 +372,8 @@ public final class PhoneBenchRunner {
         if !layers.isEmpty {
             out["layers_ms"] = layers
         }
-        let line = BenchStats.resultsLogLine(results: out, tag: logTag(scene))
+        let line = fits ? "[\(logTag(scene))] SKIP content fits the viewport" :
+            BenchStats.resultsLogLine(results: out, tag: logTag(scene))
         print("\n== bench ==\n\(line)")
         if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]),
            let json = String(data: data, encoding: .utf8) {
@@ -391,11 +408,7 @@ public final class PhoneBenchRunner {
             let config = "release"
         #endif
         let hz = Int((1000.0 / max(1, budgetMs)).rounded())
-        var u = utsname()
-        uname(&u)
-        let machine = withUnsafeBytes(of: &u.machine) { raw in
-            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
-        }
+        let machine = BenchMotion.mobileDevice(env["SIMULATOR_MODEL_IDENTIFIER"])
         let v = ProcessInfo.processInfo.operatingSystemVersion
         return "\(tag)|\(scene)/\(config)/\(payload)/\(Int(size.width))x\(Int(size.height))@\(hz)"
             + "/device=\(machine)/os=\(v.majorVersion).\(v.minorVersion)"

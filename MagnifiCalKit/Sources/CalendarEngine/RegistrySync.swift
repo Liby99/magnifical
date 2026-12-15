@@ -18,6 +18,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     private let zoneID = CKRecordZone.ID(zoneName: "Registry", ownerName: CKCurrentUserDefaultName)
     private var syncEngine: CKSyncEngine!
     private var starting = false
+    private let progress = CloudSyncProgress(.registry)
     private var journal: RegistryJournal
     private var knownRecords: [String: CKRecord] = [:]
     private let stateURL: URL
@@ -64,14 +65,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         }
         if !readOnly { for id in journal.outstanding.keys { enqueue(id) } }
         cloudLog.notice("RegistrySync started (readOnly \(self.readOnly), freshState \(savedState == nil))")
-        Task { [weak self] in
-            do {
-                try await self?.syncEngine?.fetchChanges()
-                cloudLog.notice("RegistrySync initial fetch ok")
-            } catch {
-                cloudLog.error("RegistrySync initial fetch FAILED: \(String(describing: error), privacy: .public)")
-            }
-        }
+        syncNow()
     }
 
     /// See CloudSync.enqueueFullPush — the registry's recovery path for a never-populated server.
@@ -100,8 +94,14 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     }
 
     func stop() {
+        engine?.syncMonitor.setRunning(.registry, false)
         engine = nil
         syncEngine = nil
+    }
+
+    func retryPending() {
+        guard !readOnly else { return }
+        for id in journal.outstanding.keys { enqueue(id) }
     }
 
     func syncNow() {
@@ -109,21 +109,18 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
             Task { [weak self] in await self?.start() }
             return
         }
-        Task { [weak self, readOnly] in
-            do {
-                try await syncEngine.fetchChanges()
-            } catch {
-                cloudLog.error("RegistrySync fetch FAILED: \(String(describing: error), privacy: .public)")
-            }
-            guard self?.syncEngine === syncEngine else { return }
-            if !readOnly {
-                do {
-                    try await syncEngine.sendChanges()
-                } catch {
-                    cloudLog.error("RegistrySync send FAILED: \(String(describing: error), privacy: .public)")
-                }
-            }
+        guard let engine else { return }
+        progress.refresh(syncEngine, zone: zoneID, monitor: engine.syncMonitor, readOnly: readOnly) { [weak self] in
+            self?.syncEngine === syncEngine
         }
+    }
+
+    /// The registry owns only the list, never the calendars' items or assets.
+    func nextFetchChangesOptions(_ context: CKSyncEngine.FetchChangesContext,
+                                 syncEngine: CKSyncEngine) async -> CKSyncEngine.FetchChangesOptions {
+        var options = context.options
+        options.scope = .zoneIDs([zoneID])
+        return options
     }
 
     /// ── Local mutations ────────────────────────────────────────────────────────────────────────────
@@ -142,6 +139,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
 
     private func enqueue(_ id: String) {
         engine?.syncMonitor.registryPending = journal.outstanding.count
+        engine?.syncMonitor.registryStorageError = journal.writeFailed
         if journal.writeFailed { cloudLog.error("Unable to persist pending calendar list operations") }
         guard let syncEngine, let current = journal.outstanding[id] else { return }
         let record = recordID(for: id)
@@ -192,7 +190,8 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
 
     /// ── Delegate event pump ──────────────────────────────────────────────────────────────────────
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
-        guard self.syncEngine === syncEngine, engine != nil else { return }
+        guard self.syncEngine === syncEngine, let monitor = engine?.syncMonitor else { return }
+        progress.observe(event, zone: zoneID, monitor: monitor)
         switch event {
         case let .stateUpdate(e): saveState(e.stateSerialization)
         case let .accountChange(e): handleAccountChange(e)

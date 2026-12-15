@@ -70,6 +70,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
     private let zoneID: CKRecordZone.ID
     private var syncEngine: CKSyncEngine!
     private var starting = false
+    private let progress = CloudSyncProgress(.calendar)
     private var inFlight: [String: UploadIntent] = [:]
     private let mirrorUploads = FileManager.default.temporaryDirectory
         .appendingPathComponent("calendar-upload-" + UUID().uuidString, isDirectory: true)
@@ -242,44 +243,26 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         syncNow()
     }
 
-    /// Nudge a full round-trip (foreground, the 5-min timer, or the Connectivity menu). Fetches remote
-    /// changes then flushes any pending local ones. No-op until the engine has started. The monitor's
-    /// `lastSyncedAt` is stamped by the `didFetchChanges`/`didSendChanges` delegate events, not here.
+    func retryPending() {
+        guard !readOnly, syncEngine != nil, let engine else { return }
+        engine.replayUploads()
+        localChanged(upserts: engine.externalMirrors.pending, deletes: [])
+    }
+
     func syncNow() {
         guard let syncEngine else {
-            engine?.syncMonitor.isSyncing = false
             Task { [weak self] in await self?.startIfAccountAvailable() }
             return
         }
-        Task { [weak self, readOnly] in
-            do {
-                try await syncEngine.fetchChanges()
-            } catch {
-                cloudLog
-                    .error(
-                        "CloudSync[\(self?.zoneID.zoneName ?? "?", privacy: .public)] fetch FAILED: \(String(describing: error), privacy: .public)"
-                    )
-            }
-            guard self?.syncEngine === syncEngine else { return }
-            if !readOnly {
-                do {
-                    try await syncEngine.sendChanges()
-                } catch {
-                    cloudLog
-                        .error(
-                            "CloudSync[\(self?.zoneID.zoneName ?? "?", privacy: .public)] send FAILED: \(String(describing: error), privacy: .public)"
-                        )
-                }
-            }
-            self?.engine?.syncMonitor.isSyncing = false
+        guard let engine else { return }
+        progress.refresh(syncEngine, zone: zoneID, monitor: engine.syncMonitor, readOnly: readOnly) { [weak self] in
+            self?.syncEngine === syncEngine
         }
     }
 
-    /// Detach from the engine and stop syncing — used when the engine switches to a different calendar
-    /// (a new CloudSync is started for the new calendar's zone). Late CKSyncEngine callbacks then no-op
-    /// because `engine` is nil. Note: the item ZONE is still the shared one until the zone-per-calendar
-    /// refactor (Phase 6); this lifecycle hook is where that will slot in.
+    /// Detach before switching calendars so late callbacks cannot update the new calendar.
     func stop() {
+        engine?.syncMonitor.setRunning(.calendar, false)
         periodicTimer?.invalidate(); periodicTimer = nil
         engine?.onLocalChange = nil
         engine = nil
@@ -391,7 +374,8 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
     }
 
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
-        guard self.syncEngine === syncEngine, engine != nil else { return }
+        guard self.syncEngine === syncEngine, let monitor = engine?.syncMonitor else { return }
+        progress.observe(event, zone: zoneID, monitor: monitor)
         switch event {
         case let .stateUpdate(e):
             saveState(e.stateSerialization)
@@ -411,9 +395,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
                     )
             }
             handleSent(e)
-        case .didFetchChanges, .didSendChanges:
-            engine?.syncMonitor.markSynced() // a fetch/push round-trip completed → stamp "last synced"
-        case .fetchedDatabaseChanges, .sentDatabaseChanges,
+        case .didFetchChanges, .didSendChanges, .fetchedDatabaseChanges, .sentDatabaseChanges,
              .willFetchChanges, .willFetchRecordZoneChanges,
              .didFetchRecordZoneChanges, .willSendChanges:
             break

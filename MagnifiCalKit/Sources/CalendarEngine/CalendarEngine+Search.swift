@@ -41,28 +41,59 @@ extension CalendarEngine {
         let signedDist: Int // days from today at build time (− = past)
     }
 
+    /// The breadcrumb menu is intentionally short. Include every loaded year plus the year on screen
+    /// for recurring series. A sparse archive should not expand every year between unrelated events.
+    private var searchableYears: [Int] {
+        var years = Set(yearOptions)
+        years.insert(year)
+        func timed(_ event: TimedEvent) {
+            years.insert(event.year)
+            if event.anchorTz != nil, event.month == 0 || event.month == 11 {
+                years.insert(displayEvent(event).year)
+            }
+        }
+        for event in items.events { timed(event) }
+        for event in imported.events { timed(event) }
+        for d in items.deadlines {
+            years.insert(d.year)
+            if d.anchorTz != nil, d.month == 0 || d.month == 11 {
+                years.insert(displayDeadline(d).year)
+            }
+        }
+        for b in items.bands {
+            years.insert(b.year)
+            if b.endDay > daysInMonth(b.year, b.month) {
+                years.insert(bandEndYMD(b).year)
+            }
+        }
+        for b in imported.bands { years.insert(b.year) }
+        return years.sorted()
+    }
+
     /// Build the search corpus if stale, else reuse it — YIELDING between years so a big rebuild never hogs
     /// one frame. The expensive part (recurrence expansion + import merge + folding) still runs on the main
     /// actor, but is spread across the run loop so typing stays smooth. Runs once per data change.
     func searchCorpus() async -> [SearchDoc] {
-        if let c = caches.search, c.gen == caches.editGen {
+        let today = DeadlineTZ.calendar(mainTz).startOfDay(for: now)
+        if let c = caches.search, c.gen == caches.editGen, c.today == today, c.years.contains(year) {
             return c.docs
         }
         let gen = caches.editGen
+        let years = searchableYears
         var docs: [SearchDoc] = []
-        for y in yearOptions {
+        for y in years {
             appendSearchDocs(&docs, year: y)
             await Task.yield() // let the UI (typing, rendering) breathe between years
         }
         if caches.editGen == gen {
-            caches.search = (gen, docs)
+            caches.search = (gen, today, years, docs)
         } // don't clobber a newer generation
         return docs
     }
 
     /// Fold + index one year's items into the corpus.
     private func appendSearchDocs(_ docs: inout [SearchDoc], year y: Int) {
-        let cal = Calendar.current
+        let cal = DeadlineTZ.calendar(mainTz)
         let today = cal.startOfDay(for: now)
         func meta(_ m: Int, _ d: Int) -> (wd: Int?, dist: Int) {
             guard let date = cal.date(from: DateComponents(year: y, month: m + 1, day: d)) else { return (nil, .max) }
@@ -305,7 +336,25 @@ extension CalendarEngine {
 
     /// Locate a display item by its box id across all years → the concrete date to fly to.
     private func searchLocate(_ id: String) -> (year: Int, month: Int, day: Int)? {
-        for y in yearOptions {
+        // A recent search hit already contains its localized date. A newly saved event may have
+        // moved out of the visible year, so try its new year before expanding unrelated recurrences.
+        if let index = caches.search, index.gen == caches.editGen,
+           let doc = index.docs.first(where: { $0.id == id }) {
+            return (doc.year, doc.month, doc.day)
+        }
+        var candidates = [Int]()
+        if let event = items.events.first(where: { $0.id == id }) ?? imported.events.first(where: { $0.id == id }) {
+            candidates.append(displayEvent(event).year)
+        } else if let d = items.deadlines.first(where: { $0.id == id }) {
+            candidates.append(displayDeadline(d).year)
+        } else if let b = items.bands.first(where: { $0.id == id }) ?? imported.bands.first(where: { $0.id == id }) {
+            candidates.append(b.year)
+        } else if let occurrence = occurrenceStart(of: id) {
+            candidates += [year, occurrence.year, occurrence.year - 1, occurrence.year + 1]
+        } else {
+            return nil
+        }
+        for y in candidates {
             if let e = displayEvents(for: y).first(where: { $0.id == id }) {
                 return (y, e.month, e.day)
             }

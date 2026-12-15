@@ -381,21 +381,7 @@ private struct ConnectivityMenu: View {
         .disabled(engine.syncMonitor.isSyncing)
     }
 
-    private var lastSyncedLabel: String {
-        _ = engine.syncMonitor.minuteTick // depend on the tick so a Today→Yesterday rollover refreshes
-        guard engine.syncMonitor.cloudEnabled else { return "iCloud: Local only" }
-        guard let at = engine.syncMonitor.lastSyncedAt else { return "Last Sync: never" }
-        let cal = Calendar.current
-        let time = at.formatted(date: .omitted, time: .shortened) // locale-aware "12:35 PM" / "12:35"
-        let day: String = if cal.isDateInToday(at) {
-            "Today"
-        } else if cal.isDateInYesterday(at) {
-            "Yesterday"
-        } else {
-            at.formatted(date: .abbreviated, time: .omitted)
-        }
-        return "Last Sync: \(day), \(time)"
-    }
+    private var lastSyncedLabel: String { engine.syncMonitor.connectivityLabel }
 }
 
 /// The ⌘I menu command that opens the Calendar AI window. A dedicated view so

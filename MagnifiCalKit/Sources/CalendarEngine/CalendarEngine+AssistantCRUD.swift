@@ -117,7 +117,7 @@ extension CalendarEngine {
         if let atz = anchorTz {
             anchor = DeadlineTZ.concrete(atz)
         } else if let otz = originTz,
-                  !DeadlineTZ.sameOffset(otz, mainTz, at: DeadlineTZ.instant(year, month, day, hour)) {
+                  DeadlineTZ.iana(otz) != DeadlineTZ.iana(mainTz) {
             let w = DeadlineTZ.convertWall(year, month, day, hour, from: mainTz, to: otz)
             (dy, dm, dd, dh) = (w.year, w.month, w.day, w.hour); anchor = DeadlineTZ.concrete(otz)
         } else {

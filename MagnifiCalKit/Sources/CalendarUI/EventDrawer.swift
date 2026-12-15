@@ -1423,15 +1423,18 @@ struct EventDrawer: View {
         }
         let tz = eventAnchorTz
         let mainTz = engine.mainTz
-        let base = DeadlineTZ.instant(itemYear, month, day, kind == .deadline ? hour : start)
-        guard !DeadlineTZ.sameOffset(tz, mainTz, at: base) else { return nil }
+        guard DeadlineTZ.iana(tz) != DeadlineTZ.iana(mainTz) else { return nil }
+        let wall = DeadlineTZ.instant(itemYear, month, day, kind == .deadline ? hour : start)
+        let base = DeadlineTZ.resolvedInstant(wall, in: tz, strict: false) ?? wall
         let abbr = DeadlineTZ.shortLabel(mainTz, at: base)
         if kind == .deadline {
             let w = DeadlineTZ.convertWall(itemYear, month, day, hour, from: tz, to: mainTz)
+            guard abs(w.hour - hour) > 0.0001 else { return nil }
             return "= \(hhmm(w.hour)) \(abbr) on your calendar"
         } else {
-            let w = DeadlineTZ.convertWall(itemYear, month, day, start, from: tz, to: mainTz)
-            return "= \(fmtHourRange(w.hour, w.hour + (end - start))) \(abbr) on your calendar"
+            let w = DeadlineTZ.convertRange(itemYear, month, day, start, end, from: tz, to: mainTz)
+            guard abs(w.start - start) > 0.0001 || abs(w.end - end) > 0.0001 else { return nil }
+            return "= \(fmtHourRange(w.start, w.end)) \(abbr) on your calendar"
         }
     }
 

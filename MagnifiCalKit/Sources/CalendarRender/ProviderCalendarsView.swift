@@ -13,6 +13,7 @@ public struct ProviderCalendarsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var browser
     @State private var create: ProviderEventEdit?
+    @State private var refreshCalendar: ProviderCalendar?
     @State private var addProvider: CalendarProvider?
     @State private var prompt: Prompt?
     @State private var confirmationContext: UUID?
@@ -56,8 +57,12 @@ public struct ProviderCalendarsView: View {
             guard old != nil else { return }
             prompt = nil
             create = nil
+            refreshCalendar = nil
             addProvider = nil
             editorError = nil
+        }
+        .sheet(item: $refreshCalendar) { calendar in
+            ProviderYearRefreshView(engine: engine, calendar: calendar)
         }
         .sheet(item: $create) { edit in
             ProviderEventEditor(engine: engine, edit: edit)
@@ -156,7 +161,8 @@ public struct ProviderCalendarsView: View {
                 }
             }
             if !CalendarEngine.isDemoMode,
-               (engine.syncMonitor.cloudEnabled && engine.cloudAccountScope != nil) || !engine.subscriptionCopies.isEmpty {
+               (engine.syncMonitor.cloudEnabled && engine.cloudAccountScope != nil) || !engine.subscriptionCopies
+               .isEmpty {
                 SubscriptionCopiesSection(engine: engine)
             }
         }
@@ -202,7 +208,7 @@ public struct ProviderCalendarsView: View {
                         }
                     }
                     if account.selected[calendar.id] != nil {
-                        selectionStatus(calendar.id, title: calendar.title)
+                        selectionStatus(calendar.id, title: calendar.title, source: calendar)
                     }
                 }
             }
@@ -232,7 +238,8 @@ public struct ProviderCalendarsView: View {
         }
     }
 
-    @ViewBuilder private func selectionStatus(_ id: String, title: String) -> some View {
+    @ViewBuilder private func selectionStatus(_ id: String, title: String,
+                                              source: ProviderCalendar? = nil) -> some View {
         if let issue = session.problems[id] {
             warning(issue)
         }
@@ -241,7 +248,18 @@ public struct ProviderCalendarsView: View {
         } else if !session.isBusy {
             Text("Waiting for the first complete refresh.").font(.caption).foregroundStyle(.secondary)
         }
-        removeButton(id, title: title)
+        HStack(spacing: 16) {
+            if let source {
+                Button("Refresh by year…") {
+                    editorError = nil
+                    refreshCalendar = source
+                }
+                .font(.caption)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Refresh \(title) by year")
+            }
+            removeButton(id, title: title)
+        }
     }
 
     private func removeButton(_ id: String, title: String) -> some View {
@@ -256,7 +274,23 @@ public struct ProviderCalendarsView: View {
         let through = snapshot.to.addingTimeInterval(-1).formatted(date)
         return VStack(alignment: .leading, spacing: 3) {
             Text("Updated \(snapshot.receivedAt.formatted(date: .abbreviated, time: .shortened))")
-            Text("\(snapshot.events.count) \(snapshot.events.count == 1 ? "event" : "events") · \(from) – \(through)")
+            let gaps = snapshot.coverageGaps
+            if gaps.isEmpty {
+                Text(
+                    "\(snapshot.events.count) \(snapshot.events.count == 1 ? "event" : "events") · \(from) – \(through)"
+                )
+            } else {
+                Text("\(snapshot.events.count) \(snapshot.events.count == 1 ? "event" : "events")")
+                ForEach(gaps, id: \.start) { gap in
+                    let start = gap.start.formatted(date)
+                    let end = gap.end.addingTimeInterval(-1).formatted(date)
+                    Label("Not yet fetched · \(start) – \(end)", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
+            }
+            if snapshot.oldestRefresh < snapshot.receivedAt {
+                Text("Oldest section updated \(snapshot.oldestRefresh.formatted(date: .abbreviated, time: .shortened))")
+            }
         }
         .font(.caption)
         .foregroundStyle(.secondary)

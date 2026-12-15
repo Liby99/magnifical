@@ -109,6 +109,83 @@ final class ExternalMirrorTests: XCTestCase {
         XCTAssertEqual(rebooted.record(new.name), new)
     }
 
+    func testDisjointFetchesArriveInEitherOrderAndExplicitlyExposeGaps() throws {
+        var mac = store("Mac")
+        var phone = store("Phone")
+        let early = sample("A", 5)
+        let late = sample("B", 25)
+        let left = try XCTUnwrap(mac.publish(snapshot([early], revision: 1, from: 0, to: 10)))
+        let right = try XCTUnwrap(phone.publish(snapshot([late], revision: 3, from: 20, to: 30)))
+        XCTAssertTrue(mac.receive(right))
+        XCTAssertTrue(phone.receive(left))
+        let combined = try XCTUnwrap(mac.record(left.name)?.snapshot)
+        XCTAssertEqual(combined, phone.record(left.name)?.snapshot)
+        XCTAssertEqual(combined.events, [late, early])
+        XCTAssertEqual(combined.coverageGaps, [DateInterval(start: date(10), end: date(20))])
+        XCTAssertEqual(combined.oldestRefresh, date(1))
+        let restarted = store("Phone")
+        XCTAssertEqual(restarted.record(left.name)?.snapshot, combined)
+        XCTAssertEqual(restarted.pending, [left.name])
+
+        // A third device has the middle interval, fetched before the newest
+        // slice. Its copy should fill only that hole.
+        var tablet = store("iPad")
+        let middle = sample("C", 15)
+        let gap = try XCTUnwrap(tablet.publish(snapshot([middle], revision: 2, from: 10, to: 20)))
+        XCTAssertTrue(mac.receive(gap))
+        let filled = try XCTUnwrap(mac.record(left.name))
+        XCTAssertTrue(tablet.receive(filled))
+        XCTAssertTrue(phone.receive(filled))
+        XCTAssertEqual(tablet.record(left.name)?.snapshot, filled.snapshot)
+        XCTAssertEqual(phone.record(left.name)?.snapshot, filled.snapshot)
+        XCTAssertEqual(filled.snapshot?.events, [late, early, middle])
+        XCTAssertEqual(filled.snapshot?.coverageGaps, [])
+        XCTAssertFalse(mac.receive(left))
+        XCTAssertFalse(mac.receive(right))
+        XCTAssertFalse(mac.receive(gap))
+        XCTAssertEqual(mac.record(left.name), filled)
+        let whole = try XCTUnwrap(mac.publish(snapshot([late], revision: 4, from: 0, to: 30)))
+        XCTAssertNil(whole.snapshot?.refreshWindows)
+        XCTAssertEqual(whole.snapshot?.oldestRefresh, date(4))
+        XCTAssertEqual(whole.snapshot?.events, [late])
+    }
+
+    func testLateCopyReplacesOnlyItsOlderSlicesAndRetainsNewerDeletion() throws {
+        var mac = store("Mac")
+        var tablet = store("Tablet")
+        let before = sample("before", 5)
+        let toDelete = sample("deleted", 22)
+        let first = try XCTUnwrap(mac.publish(snapshot([before, toDelete], revision: 1, from: 0, to: 30)))
+        let middle = sample("before", 10, title: "Rescheduled")
+        let older = try XCTUnwrap(tablet.publish(snapshot([middle, toDelete], revision: 2, from: 0, to: 30)))
+        let empty = try XCTUnwrap(mac.publish(snapshot([], revision: 3, from: 20, to: 30)))
+        XCTAssertTrue(mac.receive(older))
+        XCTAssertTrue(tablet.receive(empty))
+        let result = try XCTUnwrap(mac.record(first.name)?.snapshot)
+        XCTAssertEqual(result, tablet.record(first.name)?.snapshot)
+        XCTAssertEqual(result.events, [middle])
+        XCTAssertTrue(result.coverageGaps.isEmpty)
+        XCTAssertEqual(result.oldestRefresh, date(2))
+        XCTAssertFalse(mac.receive(first))
+        XCTAssertEqual(mac.record(first.name)?.snapshot, result)
+    }
+
+    func testInvalidOrOverlappingMetadataAndDuplicateRowsNeverWipeDisplay() throws {
+        var mac = store("Mac")
+        let first = sample("keep", 4)
+        let copy = try XCTUnwrap(mac.publish(snapshot([first])))
+        var bad = snapshot([], revision: 3, from: 1, to: 10)
+        bad.refreshWindows = [.init(from: date(1), to: date(7), refreshed: date(2)),
+                              .init(from: date(6), to: date(10), refreshed: date(3))]
+        XCTAssertFalse(bad.validCoverage)
+        XCTAssertNil(mac.publish(bad))
+        XCTAssertNil(mac.publish(snapshot([first, first], revision: 4, from: 2, to: 6)))
+        XCTAssertEqual(mac.record(copy.name), copy)
+        let legacy = try JSONEncoder().encode(snapshot([first]))
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("refreshWindows"))
+        XCTAssertEqual(try JSONDecoder().decode(Snapshot.self, from: legacy).coverageGaps, [])
+    }
+
     func testTombstoneBeatsLateRefreshAndRequiresOptInAcrossDevices() throws {
         var mac = store("Mac")
         var phone = store("Phone")

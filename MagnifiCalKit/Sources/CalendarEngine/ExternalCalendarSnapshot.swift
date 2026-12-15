@@ -1,7 +1,8 @@
 import CryptoKit
 import Foundation
 
-/// The complete, display-only result of one external calendar fetch for [from, to).
+/// A display-only calendar. Fresh fetches cover [from, to). A merged copy
+/// can contain separately refreshed ranges, with gaps explicitly recorded.
 /// The receiving device never needs a provider session to draw these rows.
 /// Keep raw provider IDs, write permissions, version tags, cursors and credentials local.
 public struct ExternalCalendarSnapshot: Identifiable, Codable, Equatable, Sendable {
@@ -9,7 +10,7 @@ public struct ExternalCalendarSnapshot: Identifiable, Codable, Equatable, Sendab
         case google, microsoft, apple, ics
     }
 
-    public struct Event: Identifiable, Codable, Equatable, Sendable {
+    public struct Event: Identifiable, Codable, Hashable, Sendable {
         /// An opaque globally scoped occurrence ID, stable across title/time edits.
         public let id: String
         public let title: String
@@ -46,6 +47,10 @@ public struct ExternalCalendarSnapshot: Identifiable, Codable, Equatable, Sendab
     public let from: Date
     public let to: Date
     public let events: [Event]
+
+    // Original files have a single continuous range. Store extra metadata
+    // only when combining multiple refresh windows from different devices.
+    var refreshWindows: [RefreshWindow]?
     public var id: String {
         calendarID
     }

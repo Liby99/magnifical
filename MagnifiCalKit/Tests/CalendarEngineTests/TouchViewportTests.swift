@@ -142,6 +142,51 @@ final class TouchViewportTests: XCTestCase {
         }
     }
 
+    func testOffscreenDayCannotAnchorPartialWeekZoom() {
+        let engine = CalendarEngine()
+        engine.year = 2026
+        for width: CGFloat in [375, 600, 834] {
+            let viewport = view(width, 800)
+            engine.setTouchViewport(viewport)
+            engine.focus = 6
+            let first = 12
+            let width = Int(viewport.weekDaysVisible)
+            engine.week = CGFloat(first - 1 + firstDOW(engine.year, engine.focus)) / 7
+            XCTAssertFalse(engine.weekContains(6, first - 1))
+            XCTAssertTrue(engine.weekContains(6, first))
+            XCTAssertTrue(engine.weekContains(6, first + width - 1))
+            XCTAssertFalse(engine.weekContains(6, first + width))
+            engine.week += 0.5 / 7
+            XCTAssertTrue(engine.weekContains(6, first))
+            XCTAssertTrue(engine.weekContains(6, first + width))
+            XCTAssertFalse(engine.weekContains(6, first + width + 1))
+        }
+    }
+
+    func testTodayNavigationAndArtworkUseTheCalendarsTimeZone() {
+        let engine = CalendarEngine()
+        engine.setTouchViewport(view(375, 800))
+        engine.now = DeadlineTZ.instant(2025, 11, 31, 14.25)
+        engine.mainTz = "Pacific/Kiritimati"
+        engine.year = 2026
+        engine.focus = 4
+        engine.daily.dom = 30
+        engine.z = 0
+        engine.goToCurrent("year")
+        engine.pushChrome()
+        XCTAssertEqual(engine.focus, 0)
+        XCTAssertEqual(engine.daily.dom, 1)
+        XCTAssertEqual(engine.newEntry().startISO, "2026-01-01")
+        var scene = engine.snapshotInput()
+        scene.scrollY = 0
+        let dates = buildScene(scene).items.filter { $0.kind == .dayLabel && $0.today }
+        XCTAssertTrue(dates.contains { $0.text == "1" })
+        engine.week = engine.weekFor(dom: 1)
+        XCTAssertTrue(engine.weekContainsToday())
+        engine.mainTz = "America/Los_Angeles"
+        XCTAssertFalse(engine.weekContainsToday())
+    }
+
     func testCurrentDateUsesDestinationYearAndResetsHorizontalMonthScroll() throws {
         let narrow = view(440, 820)
         for width: CGFloat in [440, 600, 834] {

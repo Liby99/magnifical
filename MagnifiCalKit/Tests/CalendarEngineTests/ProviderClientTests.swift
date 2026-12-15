@@ -206,14 +206,18 @@ final class ProviderClientTests: XCTestCase {
 
     func testCreatesReuseIdempotencyKeyAndPreserveExclusiveAllDayEnds() async throws {
         for provider in CalendarProvider.allCases {
-            let fixture = try ProviderFixture([(200, rights(provider)), (201, ["id": "new"]),
-                                               (200, rights(provider)), (201, ["id": "new"])])
             var draft = try ProviderEventDraft(
                 start: ProviderDates.day("2026-06-03"),
                 end: ProviderDates.day("2026-06-05")
             )
             draft.title = "Réunion"
             draft.allDay = true
+            let assigned = provider == .google ? draft.id.uuidString.lowercased().replacingOccurrences(
+                of: "-",
+                with: ""
+            ) : "new"
+            let fixture = try ProviderFixture([(200, rights(provider)), (201, ["id": assigned]),
+                                               (200, rights(provider)), (201, ["id": assigned])])
             for _ in 1 ... 2 {
                 try await fixture.client(provider).save(draft, in: calendar)
             }
@@ -446,5 +450,139 @@ extension ProviderClientTests {
         XCTAssertTrue(next.events.isEmpty)
         let calls = await fixture.calls
         XCTAssertTrue(calls.allSatisfy { $0.url?.path == "/v1.0/me/calendars/secondary/calendarView" })
+    }
+}
+
+extension ProviderClientTests {
+    func testStalePreflightRejectsChangedFieldsWithTheSameVersion() async throws {
+        for provider in CalendarProvider.allCases {
+            let initial = event(provider)
+            var current = initial
+            current[provider == .google ? "summary" : "subject"] = "Changed since list"
+            let fixture = try ProviderFixture([(200, finalPage(provider, [initial])), (200, rights(provider)),
+                                               (200, current)])
+            let client = fixture.client(provider)
+            let window = try await client.fetch(calendar, in: range)
+            var draft = try ProviderEventDraft(XCTUnwrap(window.events["item"]))
+            draft.title = "Attempted overwrite"
+            do {
+                try await client.save(draft, in: calendar)
+                XCTFail("Changed preflight item was overwritten")
+            } catch { XCTAssertEqual(error as? ProviderFailure, .conflict) }
+            let requests = await fixture.calls
+            XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" })
+        }
+    }
+
+    func testPartialReadPendingDeleteAndMismatchedPatchIdentityAreNeverConfirmed() async throws {
+        for provider in CalendarProvider.allCases {
+            let item = event(provider)
+            let fixture = try ProviderFixture([
+                (206, finalPage(provider, [item])),
+                (200, finalPage(provider, [item])),
+                (200, rights(provider)), (200, item), (202, [:]),
+                (200, rights(provider)), (200, item), (200, ["id": "elsewhere"]),
+            ])
+            let client = fixture.client(provider)
+            do {
+                _ = try await client.fetch(calendar, in: range)
+                XCTFail("HTTP partial content was accepted")
+            } catch { XCTAssertEqual(error as? ProviderFailure, .incomplete) }
+            let window = try await client.fetch(calendar, in: range)
+            var draft = try ProviderEventDraft(XCTUnwrap(window.events["item"]))
+            draft.title = "Revised"
+            for deleting in [true, false] {
+                do {
+                    try await client.save(draft, in: calendar, deleting: deleting)
+                    XCTFail("Unconfirmed operation reported success")
+                } catch { XCTAssertEqual(error as? ProviderFailure, .uncertain) }
+            }
+        }
+    }
+}
+
+extension ProviderClientTests {
+    func testOutlookKeepsSavedPlacesAndMultipleLocationsWhileAllowingTitleEdits() async throws {
+        let name: Object = ["displayName": "Library"]
+        let cases: [Object] = [
+            ["location": name, "locations": [name, ["displayName": "Garden"]]],
+            ["location": ["displayName": "Library", "address": ["city": "Denver"]]],
+            ["location": name, "locations": [["displayName": "Library", "coordinates": ["latitude": 43.0]]]],
+            ["location": ["displayName": "Library", "locationType": "conferenceRoom"]],
+        ]
+        for metadata in cases {
+            let original = event(.microsoft).merging(metadata) { _, new in new }
+            let fixture = try ProviderFixture([
+                (200, finalPage(.microsoft, [original])),
+                (200, rights(.microsoft)), (200, original), (200, ["id": "item"]),
+                (200, rights(.microsoft)), (200, original),
+            ])
+            let client = fixture.client(.microsoft)
+            let window = try await client.fetch(calendar, in: range)
+            var draft = try ProviderEventDraft(XCTUnwrap(window.events["item"]))
+            XCTAssertFalse(draft.canEditLocation)
+            draft.title = "Meeting"
+            try await client.save(draft, in: calendar)
+            draft.location = "Room"
+            do {
+                try await client.save(draft, in: calendar)
+                XCTFail("A text edit erased a structured Outlook location")
+            } catch { XCTAssertEqual(error as? ProviderFailure, .structuredLocation) }
+            let calls = await fixture.calls
+            let changes = calls.filter { $0.httpMethod == "PATCH" }
+            XCTAssertEqual(changes.count, 1)
+            let data = try XCTUnwrap(changes.first?.httpBody)
+            XCTAssertEqual(try JSONSerialization.jsonObject(with: data) as? [String: String], ["subject": "Meeting"])
+        }
+    }
+
+    func testLocationChangedBetweenListingAndPreflightCannotEraseOtherLocations() async throws {
+        var original = event(.microsoft)
+        let simple: Object = ["displayName": "Library", "uniqueId": "Library", "uniqueIdType": "private",
+                              "locationType": "default", "address": [:], "coordinates": [:]]
+        original["location"] = simple
+        original["locations"] = [simple]
+        var changed = original
+        changed["locations"] = [simple, ["displayName": "Garden"]]
+        let fixture = try ProviderFixture([
+            (200, finalPage(.microsoft, [original])), (200, rights(.microsoft)), (200, changed),
+        ])
+        let client = fixture.client(.microsoft)
+        let window = try await client.fetch(calendar, in: range)
+        var draft = try ProviderEventDraft(XCTUnwrap(window.events["item"]))
+        XCTAssertTrue(draft.canEditLocation)
+        draft.location = ""
+        do {
+            try await client.save(draft, in: calendar)
+            XCTFail("A stale text edit discarded the second venue")
+        } catch { XCTAssertEqual(error as? ProviderFailure, .structuredLocation) }
+        let calls = await fixture.calls
+        XCTAssertTrue(calls.allSatisfy { $0.httpMethod == "GET" })
+    }
+}
+
+extension ProviderClientTests {
+    func testContradictoryDeltaAndMalformedFieldsCannotReplaceKnownDisplayData() async throws {
+        for provider in CalendarProvider.allCases {
+            let original = event(provider)
+            var partial = original
+            partial["location"] = nil
+            var invalid = original
+            invalid["location"] = ["displayName": ["unexpected": true]]
+            let fixture = try ProviderFixture([
+                (200, finalPage(provider, [original])),
+                (200, finalPage(provider, [partial])),
+                (200, finalPage(provider, [invalid])),
+            ])
+            let client = fixture.client(provider)
+            let before = try await client.fetch(calendar, in: range)
+            for previous in [before, nil] {
+                do {
+                    _ = try await client.fetch(calendar, in: range, previous: previous)
+                    XCTFail("Malformed display fields were accepted")
+                } catch { XCTAssertEqual(error as? ProviderFailure, .incomplete) }
+            }
+            XCTAssertEqual(before.events["item"]?.row.location, "Library")
+        }
     }
 }

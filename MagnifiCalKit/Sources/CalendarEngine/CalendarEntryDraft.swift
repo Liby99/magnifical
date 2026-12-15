@@ -34,6 +34,15 @@ public struct CalendarEntryDraft: Equatable, Sendable, Identifiable {
         if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Enter a title."
         }
+        if kind != .band {
+            guard TimeZone(identifier: DeadlineTZ.iana(zone)) != nil else { return "Select a valid time zone." }
+            guard DeadlineTZ.resolvedInstant(start, in: zone) != nil else {
+                return "The clock skips this time in the selected time zone. Choose another start time."
+            }
+            if kind == .timed, DeadlineTZ.resolvedInstant(end, in: zone) == nil {
+                return "The clock skips this time in the selected time zone. Choose another end time."
+            }
+        }
         let dayCount = span
         switch kind {
         case .timed:
@@ -157,13 +166,13 @@ public extension CalendarEngine {
         case .timed:
             let duration = CGFloat(draft.end.timeIntervalSince(draft.start)) / 3600
             set(&items.events, TimedEvent(id: id, year: y, month: m, day: d, startHour: hour, endHour: hour + duration,
-                                          title: title, color: color, anchorTz: draft.zone))
+                                          title: title, color: color, anchorTz: DeadlineTZ.concrete(draft.zone)))
         case .band:
             set(&items.bands, BandEvent(id: id, year: y, month: m, track: draft.track, startDay: d,
                                         endDay: d + draft.span, title: title, color: color))
         case .deadline:
             set(&items.deadlines, Deadline(id: id, year: y, month: m, day: d, hour: hour,
-                                           title: title, color: color, anchorTz: draft.zone))
+                                           title: title, color: color, anchorTz: DeadlineTZ.concrete(draft.zone)))
         }
         var rich = items.richById[id] ?? RichFields()
         rich.notes = draft.notes.isEmpty ? nil : draft.notes

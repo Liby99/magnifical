@@ -245,20 +245,5 @@ import CalendarEngine
         syncStatusItem?.title = lastSyncedLabel
     }
 
-    private var lastSyncedLabel: String {
-        guard let mon = ctx.engine()?.syncMonitor else { return "iCloud: Local only" }
-        guard mon.cloudEnabled else { return "iCloud: Local only" }
-        if let message = mon.accountMessage { return message }
-        guard let at = mon.lastSyncedAt else { return "Last Sync: never" }
-        let cal = Calendar.current
-        let time = at.formatted(date: .omitted, time: .shortened)
-        let day: String = if cal.isDateInToday(at) {
-            "Today"
-        } else if cal.isDateInYesterday(at) {
-            "Yesterday"
-        } else {
-            at.formatted(date: .abbreviated, time: .omitted)
-        }
-        return "Last Sync: \(day), \(time)"
-    }
+    private var lastSyncedLabel: String { ctx.engine()?.syncMonitor.connectivityLabel ?? "iCloud: Local only" }
 }

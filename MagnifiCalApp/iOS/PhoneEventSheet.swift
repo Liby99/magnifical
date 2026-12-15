@@ -9,6 +9,7 @@ struct PhoneEventSheet: View {
     let engine: CalendarEngine
     let boxId: String
     let theme: Theme
+    let onSaved: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var editing: CalendarEntryDraft?
     @State private var removing: CalendarEntryDraft?
@@ -20,8 +21,8 @@ struct PhoneEventSheet: View {
     var body: some View {
         let _ = engine.noteEdits.gen
         let _ = engine.chrome.contentRevision
-        let d = details()
         let local = engine.entryDraft(for: boxId)
+        let d = details(local: local)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 // ── Header: color dot, kind, title ──
@@ -60,7 +61,8 @@ struct PhoneEventSheet: View {
                         row(icon: "clock", t)
                     }
                     if let a = d.anchorLabel {
-                        row(icon: "globe", a) // anchor-timezone wall time
+                        row(icon: "globe", a)
+                            .accessibilityIdentifier("event-source-clock")
                     }
                     if let r = d.repeatText {
                         row(icon: "repeat", r)
@@ -127,19 +129,18 @@ struct PhoneEventSheet: View {
             InvitationComposer(engine: engine, boxID: boxId)
         }
         .sheet(isPresented: $providerEditor, onDismiss: {
-            if !engine.itemExists(sourceId(of: boxId)) { dismiss() }
+            if hasSaved || !engine.itemExists(sourceId(of: boxId)) {
+                dismiss()
+            }
         }) {
-            ProviderEventEditor(engine: engine, boxID: sourceId(of: boxId))
+            ProviderEventEditor(engine: engine, boxID: sourceId(of: boxId), onSaved: saved)
         }
         .sheet(item: $editing, onDismiss: {
             if hasSaved {
                 dismiss()
             }
         }) { original in
-            MobileEntryEditor(engine: engine, entry: original) { id in
-                hasSaved = true
-                engine.revealAndSelect(id: id)
-            }
+            MobileEntryEditor(engine: engine, entry: original, onSave: saved)
         }
         .alert("Couldn’t delete", isPresented: .init(get: { problem != nil }, set: {
             if !$0 {
@@ -153,6 +154,11 @@ struct PhoneEventSheet: View {
         // Keep the (lifted) calendar behind the medium sheet live — the selected event stays
         // visible and highlighted up top, and taps there still work.
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+    }
+
+    private func saved(_ id: String) {
+        hasSaved = true
+        onSaved(id)
     }
 
     private func remove(_ entry: CalendarEntryDraft, action: () -> Void) {
@@ -193,7 +199,7 @@ struct PhoneEventSheet: View {
         var tags: [String] = []
     }
 
-    private func details() -> Details {
+    private func details(local: CalendarEntryDraft?) -> Details {
         var d = Details()
         let src = sourceId(of: boxId)
         d.notes = engine.notes(src)
@@ -204,19 +210,23 @@ struct PhoneEventSheet: View {
             d.title = e.title; d.color = e.color
             d.when = fullDate(e.year, e.month, e.day)
             d.time = fmtHourRange(e.startHour, e.endHour)
-            d.anchorLabel = anchorRangeLabel(e, mainTz: engine.mainTz)
+            d.anchorLabel = sourceClock(local, displayed: YMD(e.year, e.month, e.day))
+                ?? anchorRangeLabel(e, mainTz: engine.mainTz)
         } else if let b = engine.viewBands().first(where: { $0.id == boxId }) {
-            d.kind = b.startDay == b.endDay ? "All-day" : "Multi-day"
+            let range = engine.bandOccurrenceRange(boxId)
+            let start = range?.start ?? YMD(b.year, b.month, b.startDay)
+            let end = range?.end ?? engine.bandEndYMD(b)
+            d.kind = start == end ? "All-day" : "Multi-day"
             d.title = b.title; d.color = b.color
-            d.when = b.startDay == b.endDay
-                ? fullDate(b.year, b.month, b.startDay)
-                : fullDate(b.year, b.month, b.startDay) + " – " + fullDate(b.year, b.month, b.endDay)
+            d.when = fullDate(start.year, start.month, start.day)
+            if start != end { d.when += " – " + fullDate(end.year, end.month, end.day) }
         } else if let dl = engine.viewDeadlines().first(where: { $0.id == boxId }) {
             d.kind = "Deadline"
             d.title = dl.title; d.color = dl.color
             d.when = fullDate(dl.year, dl.month, dl.day)
-            let h = Int(dl.hour), m = Int((dl.hour - CGFloat(h)) * 60)
-            d.time = String(format: "due %02d:%02d", h, m)
+            let minutes = Int((dl.hour * 60).rounded())
+            d.time = String(format: "due %02d:%02d", minutes / 60, minutes % 60)
+            d.anchorLabel = sourceClock(local, displayed: YMD(dl.year, dl.month, dl.day))
         }
         // Provenance from the display badges (imported / AI-created / recurrence ghost).
         let badges = engine.viewEventBadges()[boxId] ?? engine.viewBandBadges()[boxId] ?? []
@@ -228,6 +238,27 @@ struct PhoneEventSheet: View {
             d.provenanceIcon = "sparkles"
         }
         return d
+    }
+
+    /// A Tokyo morning can be yesterday evening on the displayed calendar. Use the actual
+    /// source fields so the repeated hour in a fall-back transition stays unambiguous.
+    private func sourceClock(_ draft: CalendarEntryDraft?, displayed: YMD) -> String? {
+        guard let draft, DeadlineTZ.iana(draft.zone) != DeadlineTZ.iana(engine.mainTz),
+              let day = engine.occurrenceStart(of: boxId) else { return nil }
+        let cal = CalendarEntryDraft.calendar
+        let base = DeadlineTZ.instant(day.year, day.month, day.day, 0)
+        let start = base.addingTimeInterval(draft.start.timeIntervalSince(cal.startOfDay(for: draft.start)))
+        func label(_ date: Date, includeDay: Bool) -> String {
+            let style = Date.FormatStyle(date: includeDay ? .abbreviated : .omitted, time: .shortened,
+                                         calendar: cal, timeZone: .gmt)
+            return date.formatted(style)
+        }
+        var text = label(start, includeDay: day != displayed)
+        if draft.kind == .timed {
+            let end = start.addingTimeInterval(draft.end.timeIntervalSince(draft.start))
+            text += " – " + label(end, includeDay: !cal.isDate(start, inSameDayAs: end))
+        }
+        return text + " · " + draft.zone.replacingOccurrences(of: "_", with: " ")
     }
 
     private func fullDate(_ y: Int, _ m: Int, _ day: Int) -> String {

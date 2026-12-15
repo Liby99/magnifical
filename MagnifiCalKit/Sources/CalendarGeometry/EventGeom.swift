@@ -329,11 +329,12 @@ public func fmtHourRange(_ s: CGFloat, _ e: CGFloat) -> String {
 /// line shown on an event whose anchor differs from the current view (main) tz. `e` is a DISPLAY event
 /// (main-tz wall-clock); we convert back to the anchor zone. nil when the anchor matches the view.
 public func anchorRangeLabel(_ e: TimedEvent, mainTz: String) -> String? {
-    guard let anchor = e.anchorTz else { return nil }
-    let base = DeadlineTZ.instant(e.year, e.month, e.day, e.startHour)
-    guard !DeadlineTZ.sameOffset(anchor, mainTz, at: base) else { return nil }
-    let w = DeadlineTZ.convertWall(e.year, e.month, e.day, e.startHour, from: mainTz, to: anchor)
-    return "\(fmtHourRange(w.hour, w.hour + (e.endHour - e.startHour))) (\(DeadlineTZ.shortLabel(anchor, at: base)))"
+    guard let anchor = e.anchorTz, DeadlineTZ.iana(anchor) != DeadlineTZ.iana(mainTz) else { return nil }
+    let w = DeadlineTZ.convertRange(e.year, e.month, e.day, e.startHour, e.endHour, from: mainTz, to: anchor)
+    guard abs(w.start - e.startHour) > 0.0001 || abs(w.end - e.endHour) > 0.0001 else { return nil }
+    let wall = DeadlineTZ.instant(e.year, e.month, e.day, e.startHour)
+    let base = DeadlineTZ.resolvedInstant(wall, in: mainTz, strict: false) ?? wall
+    return "\(fmtHourRange(w.start, w.end)) (\(DeadlineTZ.shortLabel(anchor, at: base)))"
 }
 
 /// Pointer → focus-relative day column + fractional hour, accounting for scroll.

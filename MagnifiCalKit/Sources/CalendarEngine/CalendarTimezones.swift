@@ -5,6 +5,7 @@
 // access time), so Los Angeles truthfully reads UTC−8 · PST in winter and UTC−7 · PDT in
 // summer. Lists are sorted by current offset, west → east. "auto" tracks the device zone.
 
+import CalendarGeometry
 import Foundation
 
 public enum CalendarTimezones {
@@ -85,6 +86,30 @@ public enum CalendarTimezones {
     /// first). No "auto" — a stored anchor must never drift with the device.
     public static var anchorZones: [Zone] {
         [aoe] + all.filter { $0.id != autoId }
+    }
+
+    /// Pick an event's fixed zone using its clock fields, or a display zone using the current instant.
+    /// Reuse the Mac city aliases and include all other device zones for searchable mobile lists.
+    public static func choices(forWallClock wall: Date?, including selection: String, now: Date = Date()) -> [Zone] {
+        var ids = Set(TimeZone.knownTimeZoneIdentifiers)
+        ids.insert(TimeZone.current.identifier)
+        if selection != autoId, selection != aoe.id, TimeZone(identifier: selection) != nil {
+            ids.insert(selection)
+        }
+        func instant(_ id: String) -> Date {
+            guard let wall else { return now }
+            return DeadlineTZ.resolvedInstant(wall, in: id, strict: false) ?? wall
+        }
+        var rows = catalog.map { c in
+            ids.remove(c.id)
+            return entry(c.id, c.places, c.abbr, at: instant(c.id))
+        }
+        rows += ids.map { id in
+            entry(id, id.replacingOccurrences(of: "_", with: " "), nil, at: instant(id))
+        }
+        rows.sort { ($0.offset, $0.zone.label, $0.zone.id) < ($1.offset, $1.zone.label, $1.zone.id) }
+        let first = wall == nil ? Zone(id: autoId, label: "Automatic (Device)") : aoe
+        return [first] + rows.map(\.zone)
     }
 
     public static func label(for id: String) -> String {

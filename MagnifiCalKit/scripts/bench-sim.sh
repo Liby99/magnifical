@@ -5,45 +5,9 @@
 #   ./scripts/bench-sim.sh --verify /tmp/magnifical-motion.XXXXXX/*.json
 #   SCENES="day-swipe pinch-interrupt" APP=/path/to/Release-iphonesimulator/MagnifiCal.app ./scripts/bench-sim.sh
 set -euo pipefail
+script_dir=$(cd "$(dirname "$0")" && pwd)
 verify_motion_report() {
-  python3 - "$1" "${2:-}" <<'PY'
-import json, sys
-path, scene = sys.argv[1:]
-with open(path) as file:
-    report = json.load(file)
-scene = scene or report.get("scene", "").removeprefix("bench-")
-motion = report["motion"]
-phases = motion["phases"]
-def require(ok, reason):
-    if not ok:
-        sys.exit(f"{path} failed. {reason}")
-require(report.get("environment") == "simulator" and report["scene"] == "bench-" + scene, "Unexpected launch")
-require(phases and motion["intervals"] > 0, "No active callbacks")
-require(all(p["tick_offsets_ms"] for p in phases), "A gesture phase received no callbacks")
-levels = {"year-scroll": 0, "quarter-scroll": 0, "month-swipe": 1, "month-hscroll": 1, "week-swipe": 2, "day-swipe": 3}
-if scene in levels:
-    counts = {"year-scroll": 2, "quarter-scroll": 4, "month-hscroll": 2, "day-swipe": 8}
-    if scene in counts:
-        require(len(phases) == counts[scene], "Incomplete scene")
-    z = levels[scene]
-    require(all(p.get("zoom_range") == [z, z] for p in phases), "Wrong zoom or missing callbacks")
-else:
-    require(scene in ["pinch-zoom", "pinch-interrupt"], "Unexpected scene")
-    legs = [p for p in phases if p["phase"] in ("pinch-in", "pinch-out")]
-    require(len(legs) == 6, "Incomplete pinch cycles")
-    for index, phase in enumerate(legs):
-        inward = index % 2 == 0
-        expected = "pinch-in" if inward else "pinch-out"
-        require(phase["phase"] == expected and "zoom_range" in phase, "Missing pinch callbacks")
-        lo, hi = phase["zoom_range"]
-        # An interrupted reversal can cross the week threshold before the first
-        # sampled outward tick. Require the inbound leg to reach that threshold.
-        threshold = 2.5 if scene == "pinch-zoom" else 1.5 if inward else 1
-        require(lo < 0.5 and hi >= threshold, "Incomplete zoom")
-    if scene == "pinch-interrupt":
-        require(motion["interrupted_settles"] == 3, "Reversal missed a settle")
-print(f"{path} passed at {report['size_points']} points, {len(phases)} phases")
-PY
+  python3 "$script_dir/bench_report.py" --simulator --scene "${2:-}" "$1"
 }
 
 # Existing reports can be checked again without booting a device.

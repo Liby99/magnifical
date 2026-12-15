@@ -42,6 +42,7 @@ struct ProviderOccurrence: Sendable {
     let sourceID: String
     let version: String?
     let recurring: Bool
+    let canEditLocation: Bool
     let restriction: ProviderFailure?
     let row: ExternalCalendarSnapshot.Event
 
@@ -122,6 +123,10 @@ public struct ProviderEventDraft: Identifiable, Sendable {
         original?.recurring == true
     }
 
+    public var canEditLocation: Bool {
+        original?.canEditLocation ?? true
+    }
+
     public var validationMessage: String? {
         if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Add a title."
@@ -139,6 +144,7 @@ public struct ProviderEventDraft: Identifiable, Sendable {
 
 enum ProviderFailure: Error, LocalizedError, Equatable {
     case readOnly, meeting, specialEvent, missingVersion, conflict, reconnect, noAccess
+    case invalidYear, coverageChanged, staleReadback, timeZone, ambiguousTime, structuredLocation
     case invalidResponse, incomplete, gone, busy, offline, uncertain, invalidEvent
     case storage, configuration, keychain, entitlement, cancelled, callback, consent, accountMismatch, unavailable
 
@@ -148,6 +154,12 @@ enum ProviderFailure: Error, LocalizedError, Equatable {
         case .meeting: "Open this meeting in the provider’s calendar to manage guests or send updates."
         case .specialEvent: "Open this type of event in the provider’s calendar to make changes."
         case .missingVersion: "This event has no version to check. Refresh before editing."
+        case .invalidYear: "Choose a calendar year between 2 and 9997."
+        case .structuredLocation: "Use Outlook to change multiple locations, room details or saved addresses."
+        case .timeZone: "This event uses an unsupported time zone. Check the original calendar."
+        case .ambiguousTime: "This local time is skipped or repeated by a clock change. Check the provider’s calendar."
+        case .staleReadback: "The calendar has not returned your latest change yet. Refresh to check it."
+        case .coverageChanged: "This calendar changed during the refresh. Check the dates and refresh again."
         case .conflict: "This event has changed. Refresh and reopen it before making your changes."
         case .reconnect: "Sign in again to refresh or change events on this device."
         case .noAccess: "The provider denied access. Check calendar permissions and reconnect."
@@ -224,7 +236,9 @@ public extension ProviderEventDraft {
             day.hour = hour
             return target.date(from: day)
         }
-        let last = max(start, end.addingTimeInterval(-1))
+        // An end a fraction of a second after midnight still covers that last day.
+        let exclusiveMidnight = source.startOfDay(for: end) == end
+        let last = max(start, exclusiveMidnight ? end.addingTimeInterval(-1) : end)
         guard let first = date(start, hour: enabled ? 0 : 9),
               let final = date(last, hour: enabled ? 0 : 10) else { return }
         start = first

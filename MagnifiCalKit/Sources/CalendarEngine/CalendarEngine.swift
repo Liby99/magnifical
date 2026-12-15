@@ -214,10 +214,24 @@ public final class CalendarEngine {
     }
     public let systemYear: Int // the real "today" year at launch — anchors the picker range
     public var mainTz: String = "auto" {
-        didSet { if oldValue != mainTz, !externalSnapshots.isEmpty { refreshExternalDisplay() } }
+        didSet {
+            guard oldValue != mainTz else { return }
+            if externalSnapshots.isEmpty {
+                caches.editGen &+= 1
+                caches.deadlineGen &+= 1
+                chrome.contentRevision &+= 1
+            } else {
+                refreshExternalDisplay()
+            }
+        }
     }
     public var altTz: String = "none" // View ▸ Alternative Timezone → the second hour column; "none" = off
     public internal(set) var now: Date = .init()
+
+    /// Components shared by Today, keyboard navigation, and pinch anchors.
+    var displayedNow: DateComponents {
+        DeadlineTZ.calendar(mainTz).dateComponents([.year, .month, .day, .hour, .minute], from: now)
+    }
 
     /// Fractional-hour shift for the alt-tz hour column (nil = off). DST-aware at `now`.
     private var altDeltaHours: CGFloat? {
@@ -502,7 +516,7 @@ public final class CalendarEngine {
         didSet { syncMonitor.pendingUploadCount = unsent.count }
     }
     public var pendingUploadCount: Int {
-        syncMonitor.pendingUploadCount + syncMonitor.externalPending + syncMonitor.registryPending
+        syncMonitor.totalPending
     }
     /// Fired at the persist choke point with the record ids that changed since the last
     /// persist: (upserted, deleted). Phase 2's cloud layer maps these to CKSyncEngine
@@ -515,7 +529,7 @@ public final class CalendarEngine {
     var registrySync: RegistrySync?
     let cloudSession = CloudAccountSession()
     /// Observable "last synced" state for the Connectivity menu. Always present (shows "local only" in
-    /// the unentitled dev build); CloudSync writes `markSynced()` on each successful round-trip.
+    /// the unentitled dev build); the monitor tracks calendar and registry activity separately.
     public let syncMonitor = SyncMonitor(cloudEnabled: CloudSync.isEntitled)
 
     enum PointerKind {
@@ -559,7 +573,9 @@ public final class CalendarEngine {
 
     public init(cloudReadOnly: Bool = false) {
         self.cloudReadOnly = cloudReadOnly
-        let c = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        let initialZone = UserDefaults.standard.string(forKey: PrefKeys.mainTz) ?? "auto"
+        let clock = DeadlineTZ.calendar(initialZone)
+        let c = clock.dateComponents([.year, .month, .day], from: Date())
         year = c.year ?? 2026
         systemYear = c.year ?? 2026
         focus = (c.month ?? 1) - 1
@@ -571,7 +587,7 @@ public final class CalendarEngine {
         // and restore its persisted content into `items`.
         store = ItemStore(calendarId: registry.activeId)
         restoreItemsFromStore()
-        mainTz = UserDefaults.standard.string(forKey: PrefKeys.mainTz) ?? "auto" // View ▸ Current Timezone
+        mainTz = initialZone
         altTz = UserDefaults.standard.string(forKey: PrefKeys.altTz) ?? "none" // View ▸ Alternative Timezone
         migrateAnchors() // stamp anchorTz on legacy items (needs mainTz resolved above)
         // The timeline scale-bar's chosen hour height survives restarts.
@@ -581,7 +597,7 @@ public final class CalendarEngine {
         if Self.isDemoMode {
             // Deterministic recordings: pin "now" to 4 pm so the CURRENT TIME pill, the now-line, and every
             // time-anchored scroll (jumpToDay centers around now) look identical whenever a scene runs.
-            now = Calendar.current.date(bySettingHour: 16, minute: 0, second: 0, of: Date()) ?? now
+            now = clock.date(bySettingHour: 16, minute: 0, second: 0, of: Date()) ?? now
         } else {
             nowTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.now = Date(); self?.wake() } // refresh the now-line (a render must run)
@@ -1302,6 +1318,17 @@ public final class CalendarEngine {
     /// the renderer share one source of truth). When on, user-hidden imported events draw with a dotted bar.
     public var showHiddenImported: Bool {
         UserDefaults.standard.bool(forKey: PrefKeys.showHiddenImported)
+    }
+
+    /// Mobile display preference. Saved events always keep their fixed source zone.
+    public func setDisplayTimeZone(_ zone: String) {
+        guard zone != mainTz, zone != CalendarTimezones.aoe.id,
+              TimeZone(identifier: DeadlineTZ.iana(zone)) != nil else { return }
+        if !Self.isDemoMode {
+            UserDefaults.standard.set(zone, forKey: PrefKeys.mainTz)
+        }
+        mainTz = zone
+        wake()
     }
 
     /// A View-menu preference changed (posted via `.calendarViewPrefsChanged`) → invalidate the display
