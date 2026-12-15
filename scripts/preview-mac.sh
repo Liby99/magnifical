@@ -2,28 +2,32 @@
 # Build the current checkout and try it with fictional events. No Apple account required.
 set -euo pipefail
 native=$(cd "$(dirname "$0")/.." && pwd -P)
-case "$#" in
-    0) ;;
-    1) [[ $1 == --build-only ]] || { echo "Usage: $0 [--build-only]" >&2; exit 2; } ;;
-    *) echo "Usage: $0 [--build-only]" >&2; exit 2 ;;
-esac
+mode=${1:-}
+if [[ $# -gt 1 || ( -n "$mode" && "$mode" != --build-only && "$mode" != --open ) ]]; then
+    echo "Usage: $0 [--build-only | --open]" >&2
+    exit 2
+fi
 build="$HOME/Library/Caches/MagnifiCal-Preview/$(printf %s "$native" | shasum | cut -c1-12)"
-app="$build/Build/Products/Debug/MagnifiCal.app"
-echo "Building $native/MagnifiCalApp with sample events…"
-xcodebuild -quiet -jobs 2 -project "$native/MagnifiCalApp/MagnifiCalApp.xcodeproj" \
-    -scheme MagnifiCalDebug -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$build" \
-    CODE_SIGNING_ALLOWED=NO build
-test -x "$app/Contents/MacOS/MagnifiCal"
+app="$build/Build/Products/Debug/MagnifiCal Preview.app"
+identifier=dev.magnifical.calendar.preview
+if [[ "$mode" != --open || ! -d "$app" ]]; then
+    if pgrep -f "^$app/Contents/MacOS/MagnifiCal Preview( |$)" >/dev/null; then
+        echo "Quit MagnifiCal Preview (⌘Q) before rebuilding it." >&2
+        exit 1
+    fi
+    echo "Building $native/MagnifiCalApp with sample events…"
+    xcodebuild -quiet -jobs 2 -project "$native/MagnifiCalApp/MagnifiCalApp.xcodeproj" \
+        -scheme MagnifiCalDebug -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$build" \
+        'MAGNIFICAL_MAC_NAME=MagnifiCal Preview' \
+        PRODUCT_BUNDLE_IDENTIFIER="$identifier" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- \
+        DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS= CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO build
+fi
+test -x "$app/Contents/MacOS/MagnifiCal Preview"
+test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "$identifier"
+codesign --verify --deep --strict "$app"
 echo "Offline preview · $(cat "$app/Contents/Resources/MagnifiCalBuild.txt")"
-if [[ $# == 1 ]]; then
+if [[ "$mode" == --build-only ]]; then
     printf 'Built %s\n' "$app"
     exit 0
 fi
-if pgrep -x MagnifiCal >/dev/null; then
-    echo "Quit the other copy of MagnifiCal first (⌘Q), then run this command again." >&2
-    exit 1
-fi
-store=$(mktemp -d -t MagnifiCalPreview)
-echo "Temporary calendar folder: $store"
-CC_DEMO=idle CC_DEMO_DATADIR="$store" CC_BENCH_PAYLOAD=display \
-    "$app/Contents/MacOS/MagnifiCal"
+open "$app"

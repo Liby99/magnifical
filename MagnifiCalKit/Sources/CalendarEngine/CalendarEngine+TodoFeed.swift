@@ -23,7 +23,7 @@ extension CalendarEngine {
     private func feedInputs(today: String, previous: TodoFeedCache?) -> TodoFeedInput {
         let zone = DeadlineTZ.concrete(mainTz)
         var result = TodoFeedInput(calendar: registry.activeId, zone: zone, today: today, gen: caches.editGen,
-                                   noteGen: caches.noteGen, notes: items.dailyNotes)
+                                   noteGen: caches.noteGen, mutation: itemMutation, notes: items.dailyNotes)
         let count = items.events.count + items.bands.count + items.deadlines.count
         result.sources.reserveCapacity(count)
         result.dates.reserveCapacity(count)
@@ -109,6 +109,14 @@ extension CalendarEngine {
     /// sources and merge the newly parsed rows before publishing both feeds.
     public func todoFeedRefreshNow(today: String) {
         todoFeedWork?.cancel(); todoFeedWork = nil
+        if let prior = todoFeedCache, let write = caches.lastNoteWrite,
+           prior.gen == caches.editGen, prior.noteGen &+ 1 == caches.noteGen,
+           write.generation == caches.noteGen, prior.input.mutation &+ 1 == itemMutation, prior.today == today,
+           prior.input.zone == DeadlineTZ.concrete(mainTz), prior.input.calendar == registry.activeId,
+           let next = prior.replacingNote(write.change, in: items) {
+            publishFeed(next)
+            return
+        }
         _ = buildTodoFeed(today: today)
     }
 

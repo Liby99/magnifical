@@ -16,15 +16,55 @@ import CalendarGeometry
 import CalendarRender
 import SwiftUI
 
+/// Read every rectangle in the same safe-area coordinate space. The system
+/// reports margins as part of the region frame, including during folding.
+struct MobileCalendarWindow {
+    let size: CGSize
+    let insets: TouchLayout
+    var hasDivision = false
+    var systemSide: TouchWorkspace.Side?
+    var division: CGRect?
+    var cutouts: [CGRect] = []
+
+    init(_ proxy: GeometryProxy) {
+        size = proxy.size
+        insets = TouchLayout(safeTop: proxy.safeAreaInsets.top, safeBottom: proxy.safeAreaInsets.bottom)
+        #if compiler(>=6.4)
+            if #available(iOS 27.1, *) {
+                let regions = proxy.reservedRegions(kind: .division, options: .includeInactive)
+                hasDivision = !regions.isEmpty
+                division = regions.first(where: \.isActive)?.frame
+                cutouts = proxy.reservedRegions(kind: .occlusion).map(\.frame)
+                // On the cover, iOS can place the entire status area next to
+                // the safe rectangle. Its camera no longer intersects the
+                // canvas. Keep the actions just inside that system edge.
+                let safe = proxy.safeAreaInsets
+                if safe.top == 0, min(safe.leading, safe.trailing) == 0,
+                   max(safe.leading, safe.trailing) >= 44 {
+                    systemSide = safe.leading > safe.trailing ? .leading : .trailing
+                }
+            }
+        #endif
+    }
+}
+
+private extension View {
+    /// Leading coordinates match GeometryProxy's mirrored layout behavior.
+    func calendarFrame(_ rect: CGRect) -> some View {
+        frame(width: rect.width, height: rect.height)
+            .padding(.leading, rect.minX)
+            .padding(.top, rect.minY)
+    }
+}
+
 struct PhoneCalendarView: View {
     let engine: CalendarEngine
     let bench: PhoneBenchRunner
-    let touch: TouchLayout
+    let window: MobileCalendarWindow
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicType
     @ScaledMetric(relativeTo: .body) private var toolbarSymbolSize: CGFloat = 17
     @State private var canvasViewport: Viewport?
-    @State private var dockWidth: CGFloat?
     // Keep each editor attached to the presenting sheet or window throughout a resize.
     // Removing the drawer view that owned its presentation would discard the live draft.
     @State private var dockedNote: MobileScopeNote?
@@ -32,6 +72,7 @@ struct PhoneCalendarView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("cc.fpsHUD") private var hudPref = false // same key as the Mac's Developer toggle
     @State private var sheetItem: SheetItem?
+    @State private var inspectorItem: SheetItem?
     @State private var savedTarget: (calendar: String, id: String)?
     @State private var draft: CalendarEntryDraft?
     @State private var showSearch = false
@@ -56,45 +97,82 @@ struct PhoneCalendarView: View {
         let id: String
     }
 
+    private var workspace: TouchWorkspace {
+        TouchWorkspace(size: window.size, compactHeight: verticalSizeClass == .compact,
+                       hasDivision: window.hasDivision, activeDivision: window.division,
+                       occlusions: window.cutouts, showPanel: (showDash && sheetNote == nil) || inspectorItem != nil,
+                       keepingInspector: inspectorItem != nil, systemSide: window.systemSide)
+    }
+
+    private var touch: TouchLayout {
+        workspace.canvasInsets(window: window.insets)
+    }
+
+    private var effectiveLift: CGFloat {
+        workspace.hasPermanentPanel ? 0 : canvasLift
+    }
+
     var body: some View {
         let theme = Theme(dark: scheme == .dark)
-        let compact = verticalSizeClass == .compact
-        HStack(spacing: 0) {
-            calendarPane(theme: theme)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("calendar.viewport")
-            if showDash, let dockWidth, sheetNote == nil {
+        let layout = workspace
+        ZStack(alignment: .topLeading) {
+            // A stable parent keeps the scroll position, presented sheets and
+            // nested note editors alive while the two surfaces move.
+            VStack(spacing: 0) {
+                if layout.topBreadcrumb {
+                    breadcrumb(expanded: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                }
+                calendarPane(theme: theme)
+            }
+            .frame(width: layout.calendar.width, height: layout.calendar.height)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("calendar.viewport")
+            .padding(.leading, layout.calendar.minX)
+            .padding(.top, layout.calendar.minY)
+
+            if let item = inspectorItem {
+                // Keep the very same inspector when folding to a compact display.
+                // A different presentation host here would tear down an active edit.
+                let rect = layout.accessory ?? compactInspector(in: layout.calendar)
+                PhoneEventSheet(engine: engine, boxId: item.id, theme: theme, onSaved: rememberSaved,
+                                closeInline: closeInspector)
+                    .id(item.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.regularMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: layout.accessory == nil ? 22 : 0))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("calendar.inspector")
+                    .calendarFrame(rect)
+            } else if let panel = layout.accessory, sheetNote == nil {
                 dashboard(theme: theme, docked: true)
-                    .frame(width: dockWidth)
+                    .frame(width: panel.width, height: panel.height)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("dashboard.dock")
                     .background(.regularMaterial)
-                    .overlay(alignment: .leading) { Divider() }
+                    .overlay(alignment: layout.arrangement == .tabletop ? .top : .leading) {
+                        if layout.arrangement == .tabletop {
+                            Divider().frame(height: 1)
+                        } else {
+                            Divider().frame(width: 1)
+                        }
+                    }
+                    .padding(.leading, panel.minX)
+                    .padding(.top, panel.minY)
+            }
+            if let rail = layout.actions {
+                actionBar(vertical: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 8)
+                    .calendarFrame(rail)
             }
         }
-        .onGeometryChange(for: CGFloat?.self) { proxy in
-            TouchLayout.dashboardWidth(available: proxy.size.width, compactHeight: compact)
-        } action: { width in
-            dockWidth = width
-        }
+        .frame(width: layout.bounds.width, height: layout.bounds.height, alignment: .topLeading)
         .background(theme.bg.ignoresSafeArea())
-        .sheet(item: $sheetItem, onDismiss: {
-            // Wait until both sheets close. The original box may have moved to
-            // another year or been a continuation that no longer exists.
-            if let savedTarget, savedTarget.calendar == engine.activeCalendarId,
-               engine.itemExists(sourceId(of: savedTarget.id)) {
-                engine.revealAndSelect(id: savedTarget.id)
-            } else {
-                engine.select(nil)
-            }
-            savedTarget = nil
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                canvasLift = 0
-            }
-        }) { item in
-            PhoneEventSheet(engine: engine, boxId: item.id, theme: theme) { savedID in
-                savedTarget = (engine.activeCalendarId, savedID)
-            }
+        .sheet(item: $sheetItem, onDismiss: finishDetails) { item in
+            PhoneEventSheet(engine: engine, boxId: item.id, theme: theme, onSaved: rememberSaved)
         }
         .sheet(isPresented: dashboardSheet, onDismiss: {
             guard let nav = pendingNav else { return }
@@ -134,11 +212,50 @@ struct PhoneCalendarView: View {
         .sheet(isPresented: $showSearch, onDismiss: {
             if let searchTarget {
                 engine.revealAndSelect(id: searchTarget)
-                sheetItem = SheetItem(id: searchTarget)
+                presentEvent(searchTarget)
                 self.searchTarget = nil
             }
         }) {
             MobileSearch(engine: engine, theme: theme, open: { searchTarget = $0 })
+        }
+        .environment(\.calendarHasDivision, window.hasDivision)
+        .environment(\.calendarTabletopHeight, layout.arrangement == .tabletop ? layout.accessory?.height : nil)
+    }
+
+    private func compactInspector(in rect: CGRect) -> CGRect {
+        let h = min(rect.height, max(172, rect.height * 0.55))
+        return CGRect(x: rect.minX, y: rect.maxY - h, width: rect.width, height: h)
+    }
+
+    private func presentEvent(_ id: String) {
+        let item = SheetItem(id: id)
+        if sheetItem == nil, workspace.canInspectInline || inspectorItem != nil {
+            inspectorItem = item
+        } else {
+            sheetItem = item
+        }
+    }
+
+    private func rememberSaved(_ id: String) {
+        savedTarget = (engine.activeCalendarId, id)
+    }
+
+    private func closeInspector() {
+        inspectorItem = nil
+        finishDetails()
+    }
+
+    private func finishDetails() {
+        // A saved occurrence may have moved to a different day or year.
+        if let savedTarget, savedTarget.calendar == engine.activeCalendarId,
+           engine.itemExists(sourceId(of: savedTarget.id)) {
+            engine.revealAndSelect(id: savedTarget.id)
+        } else {
+            engine.select(nil)
+        }
+        savedTarget = nil
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+            canvasLift = 0
         }
     }
 
@@ -146,7 +263,7 @@ struct PhoneCalendarView: View {
     // finishes. Conversely, when a docked window narrows behind an active editor, wait for
     // the editor to close before presenting a dashboard sheet in the same window.
     private var canPresentDashboardSheet: Bool {
-        dockWidth == nil && dockedNote == nil && draft == nil && sheetItem == nil &&
+        !workspace.canDockDashboard && inspectorItem == nil && dockedNote == nil && draft == nil && sheetItem == nil &&
             !showCalendars && !showSearch
     }
 
@@ -233,9 +350,9 @@ struct PhoneCalendarView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
+            .ignoresSafeArea(.container, edges: workspace.topBreadcrumb ? [] : [.top, .bottom])
             // The toolbar capsules stay INSIDE the safe area (above the home indicator).
-            bottomBar
+            if workspace.actions == nil { bottomBar }
         }
         // A finger can land on the toolbar's 44 pt targets while the other is
         // on the grid. Observe both contacts here, keeping taps on their own views.
@@ -276,7 +393,7 @@ struct PhoneCalendarView: View {
         }
         // Sheet-reveal lift: the canvas (drivers included, so touch stays aligned)
         // slides up to put the selected event in the sheet-free top region.
-        .offset(y: -canvasLift)
+        .offset(y: -effectiveLift)
         .simultaneousGesture(taps)
     }
 
@@ -321,10 +438,10 @@ struct PhoneCalendarView: View {
                 let p = geomPoint(v.location)
                 if let id = engine.itemId(at: p) {
                     engine.select(id)
-                    sheetItem = SheetItem(id: id)
+                    presentEvent(id)
                     // Lift the canvas so the event sits centered in the sheet-free top part
                     // (the medium detent covers the bottom half; aim its middle at ~22%).
-                    if let r = engine.selectedBoxRect() {
+                    if sheetItem != nil, let r = engine.selectedBoxRect() {
                         let h = engine.viewport.h
                         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
                             canvasLift = min(max(r.midY - h * 0.22, 0), h * 0.6)
@@ -338,7 +455,11 @@ struct PhoneCalendarView: View {
             }
             .exclusively(before: SpatialTapGesture()
                 .onEnded { v in
-                    engine.select(engine.itemId(at: geomPoint(v.location)))
+                    let id = engine.itemId(at: geomPoint(v.location))
+                    if inspectorItem != nil || workspace.hasPermanentPanel {
+                        inspectorItem = id.map { SheetItem(id: $0) }
+                    }
+                    engine.select(id)
                 })
     }
 
@@ -380,92 +501,119 @@ struct PhoneCalendarView: View {
     /// View-space → geometry-space (the render layers draw offset by padLeft; the sheet-reveal
     /// lift shifts the canvas up, so gesture y compensates by +canvasLift).
     private func geomPoint(_ loc: CGPoint) -> CGPoint {
-        CGPoint(x: loc.x - Layout.padLeft, y: loc.y + canvasLift)
+        CGPoint(x: loc.x - Layout.padLeft, y: loc.y + effectiveLift)
     }
 
     // ── Chrome ───────────────────────────────────────────────────────────────────────
 
     /// Keep the familiar breadcrumb whenever it fits. A single back step
     /// replaces it on narrow screens, preserving the full touch targets.
-    private var bottomBar: some View {
+    private func breadcrumb(expanded: Bool) -> some View {
         let _ = engine.chrome.contentRevision
         let previous = engine.chrome.level == 3 ? "Week" : engine.chrome.level == 2 ? "Month" : "Year"
-        return HStack(spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                Breadcrumb(engine: engine).fixedSize()
-                Button {
-                    switch engine.chrome.level {
-                    case 3: engine.zoomToWeek()
-                    case 2: engine.zoomToMonth()
-                    default: engine.zoomToYear()
-                    }
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        Label(previous, systemImage: "chevron.backward")
-                            .font((dynamicType.isAccessibilitySize ? Font.footnote : .subheadline).weight(.medium))
-                            .padding(.horizontal, 14).fixedSize()
-                        icon("chevron.backward")
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("calendar.back")
-                .accessibilityLabel("Back to \(previous)")
-                .accessibilityShowsLargeContentViewer { Label(previous, systemImage: "chevron.backward") }
+        return ViewThatFits(in: .horizontal) {
+            if expanded {
+                Breadcrumb(engine: engine, labels: .full).fixedSize()
+                Breadcrumb(engine: engine, labels: .numericDay).fixedSize()
             }
-            .frame(height: 44)
-            .glassEffect(.regular, in: .capsule)
-            Spacer(minLength: 0)
-            HStack(spacing: 0) {
-                Button { engine.goToToday() } label: { icon("calendar") }
-                    .accessibilityLabel("Today")
-                    .accessibilityShowsLargeContentViewer { Label("Today", systemImage: "calendar") }
-                    .accessibilityIdentifier("today")
-                    .keyboardShortcut("t", modifiers: .command)
-                Button { showDash.toggle() } label: { icon("checklist") }
-                    .accessibilityLabel("Dashboard")
-                    .accessibilityShowsLargeContentViewer { Label("Dashboard", systemImage: "checklist") }
-                    .accessibilityIdentifier("dashboard")
-                    .keyboardShortcut("j", modifiers: .command)
-                Menu {
-                    Button("Find or go to date", systemImage: "magnifyingglass") { showSearch = true }
-                        .keyboardShortcut("f", modifiers: .command)
-                    Button("Calendars and sync", systemImage: "calendar.badge.clock") { showCalendars = true }
-                    Menu("Go to current", systemImage: "clock") {
-                        ForEach(["Day", "Week", "Month", "Year"], id: \.self) { level in
-                            Button(level) { engine.goToCurrent(level) }
-                        }
-                    }
-                    Section {
-                        Button("Undo", systemImage: "arrow.uturn.backward") {
-                            engine.undo()
-                            engine.flushPendingEdits()
-                        }
-                        .disabled(!engine.canUndo)
-                        .keyboardShortcut("z", modifiers: .command)
-                        Button("Redo", systemImage: "arrow.uturn.forward") {
-                            engine.redo()
-                            engine.flushPendingEdits()
-                        }
-                        .disabled(!engine.canRedo)
-                        .keyboardShortcut("z", modifiers: [.command, .shift])
-                    }
-                } label: { icon("ellipsis") }
-                    .accessibilityLabel("More actions")
-                    .accessibilityShowsLargeContentViewer { Label("More actions", systemImage: "ellipsis") }
-                    .accessibilityIdentifier("calendar-more")
-                Button { draft = engine.newEntry() } label: {
-                    icon("plus").foregroundStyle(Theme.accent)
+            Breadcrumb(engine: engine).fixedSize()
+            Button {
+                switch engine.chrome.level {
+                case 3: engine.zoomToWeek()
+                case 2: engine.zoomToMonth()
+                default: engine.zoomToYear()
                 }
-                .accessibilityLabel("New event")
-                .accessibilityShowsLargeContentViewer { Label("New event", systemImage: "plus") }
-                .accessibilityIdentifier("new-event")
-                .keyboardShortcut("n", modifiers: .command)
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    Label(previous, systemImage: "chevron.backward")
+                        .font((dynamicType.isAccessibilitySize ? Font.footnote : .subheadline).weight(.medium))
+                        .padding(.horizontal, 14).fixedSize()
+                    icon("chevron.backward")
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .fixedSize()
-            .glassEffect(.regular, in: .capsule)
+            .accessibilityIdentifier("calendar.back")
+            .accessibilityLabel("Back to \(previous)")
+            .accessibilityShowsLargeContentViewer { Label(previous, systemImage: "chevron.backward") }
         }
+        .frame(height: 44)
+        .glassEffect(.regular, in: .capsule)
         .buttonStyle(.plain)
+    }
+
+    private func toggleDashboard() {
+        if inspectorItem != nil {
+            closeInspector()
+            showDash = !workspace.hasPermanentPanel
+        } else if workspace.hasPermanentPanel {
+            dashTab = dashTab == .todo ? .note : .todo
+        } else {
+            showDash.toggle()
+        }
+    }
+
+    private func actionBar(vertical: Bool) -> some View {
+        let stack = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return stack {
+            Button { engine.goToToday() } label: { icon("calendar") }
+                .accessibilityLabel("Today")
+                .accessibilityShowsLargeContentViewer { Label("Today", systemImage: "calendar") }
+                .accessibilityIdentifier("today")
+                .keyboardShortcut("t", modifiers: .command)
+            Button(action: toggleDashboard) { icon("checklist") }
+                .accessibilityLabel("Dashboard")
+                .accessibilityShowsLargeContentViewer { Label("Dashboard", systemImage: "checklist") }
+                .accessibilityIdentifier("dashboard")
+                .keyboardShortcut("j", modifiers: .command)
+            Menu {
+                Button("Find or go to date", systemImage: "magnifyingglass") { showSearch = true }
+                    .keyboardShortcut("f", modifiers: .command)
+                Button("Calendars and sync", systemImage: "calendar.badge.clock") { showCalendars = true }
+                Menu("Go to current", systemImage: "clock") {
+                    ForEach(["Day", "Week", "Month", "Year"], id: \.self) { level in
+                        Button(level) { engine.goToCurrent(level) }
+                    }
+                }
+                Section {
+                    Button("Undo", systemImage: "arrow.uturn.backward") {
+                        engine.undo()
+                        engine.flushPendingEdits()
+                    }
+                    .disabled(!engine.canUndo)
+                    .keyboardShortcut("z", modifiers: .command)
+                    Button("Redo", systemImage: "arrow.uturn.forward") {
+                        engine.redo()
+                        engine.flushPendingEdits()
+                    }
+                    .disabled(!engine.canRedo)
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                }
+            } label: { icon("ellipsis") }
+                .accessibilityLabel("More actions")
+                .accessibilityShowsLargeContentViewer { Label("More actions", systemImage: "ellipsis") }
+                .accessibilityIdentifier("calendar-more")
+            Button { draft = engine.newEntry() } label: {
+                icon("plus").foregroundStyle(Theme.accent)
+            }
+            .accessibilityLabel("New event")
+            .accessibilityShowsLargeContentViewer { Label("New event", systemImage: "plus") }
+            .accessibilityIdentifier("new-event")
+            .keyboardShortcut("n", modifiers: .command)
+        }
+        .fixedSize()
+        .glassEffect(.regular, in: .capsule)
+        .buttonStyle(.plain)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 6) {
+            if !workspace.topBreadcrumb {
+                breadcrumb(expanded: false)
+            }
+            Spacer(minLength: 0)
+            actionBar(vertical: false)
+        }
         .padding(.horizontal, 14)
         .padding(.bottom, 4)
     }
@@ -497,7 +645,7 @@ struct PhoneCalendarView: View {
             EventsOverlay(input: input, events: engine.viewEvents(), bands: engine.viewBands(),
                           bandBadges: engine.viewBandBadges(), eventBadges: engine.viewEventBadges(),
                           selected: engine.selectedId, hovered: nil,
-                          drawerOpen: sheetItem != nil, editingId: nil,
+                          drawerOpen: sheetItem != nil || inspectorItem != nil, editingId: nil,
                           perfMode: true,
                           editGen: engine.displayGen,
                           theme: theme)

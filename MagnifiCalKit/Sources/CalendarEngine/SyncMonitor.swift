@@ -37,6 +37,12 @@ import Observation
     var registryStorageError = false
     public internal(set) var listChangeFailed = false
     public internal(set) var listDownloadBlocked = false
+    @ObservationIgnored var pendingCalendarRemovals = Set<String>()
+    public private(set) var calendarRecoveries: [CalendarRecovery]? = []
+
+    func refreshCalendarRecoveries() {
+        calendarRecoveries = try? CalendarRecovery.available()
+    }
 
     public func dismissListChangeFailure() {
         listChangeFailed = false

@@ -57,6 +57,15 @@ extension Viewport {
     public var bottomPad: CGFloat { touch == nil ? Layout.bottomPad : toolbarHeight + 22 }
     public var timelineBottom: CGFloat { h - 8 - toolbarHeight }
 
+    /// On a short landscape window or the upper half of a fold, leave room for
+    /// three standard hours when possible. Each lane still fits a 24 pt sticker
+    /// and a gap. Keep year rows fixed for the quarter scroll strips.
+    public var focusedTrackHeight: CGFloat {
+        guard touch != nil else { return Layout.trackH }
+        let laneSpace = timelineBottom - topPad - 18 - 3 * 60
+        return clamp(laneSpace / 4, 26, Layout.trackH)
+    }
+
     /// Slot 0 is the Sunday at or before the 1st in the engine's week grid.
     /// Both the native strip and the engine use this same interval, including leap years.
     public func weekSlots(year: Int, month: Int) -> Range<Int> {

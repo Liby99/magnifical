@@ -113,6 +113,54 @@ final class TodoFeedCacheTests: XCTestCase {
         }
     }
 
+    func testSingleWritePreservesOldSnapshotAndFallsBackInsideCompoundEdit() throws {
+        let engine = CalendarEngine(cloudReadOnly: true)
+        engine.items.events = ["a", "b", "c"].map(event)
+        for id in ["a", "b", "c"] {
+            engine.items.richById[id] = RichFields(notes: "- [ ] Same @project:team")
+        }
+        engine.items.dailyNotes[today] = "- [ ] Laptop @project:trip"
+        try check(engine)
+        let original = try XCTUnwrap(engine.todoFeedCache)
+        engine.setNotes("b", "- [x] Same @project:team")
+        engine.todoFeedRefreshNow(today: today)
+        try check(engine)
+        XCTAssertEqual(original.input.sources[1].notes, "- [ ] Same @project:team")
+        XCTAssertFalse(original.todos.contains(where: \.done))
+
+        // The edit generation has not caught up yet. Identical array length,
+        // ordering and IDs alone cannot prove the rest of the data is unchanged.
+        engine.items.events[0].title = "Revised during a drag"
+        engine.setOccNote("b", "b@2026-7-22", "- [ ] Bring snacks @project:new")
+        engine.todoFeedRefreshNow(today: today)
+        try check(engine)
+        engine.setDailyNote(today, "- [x] Laptop @project:home")
+        engine.items.richById["c"]?.notes = "- [x] Remote note @project:office"
+        engine.todoFeedRefreshNow(today: today)
+        try check(engine)
+        engine.setDailyNote(today, "- [ ] Passport @project:trip")
+        engine.todoFeedRefreshNow(today: today)
+        try check(engine)
+        XCTAssertEqual(original.input.notes[today], "- [ ] Laptop @project:trip")
+    }
+
+    func testSuccessiveScopeEditsCanGrowShrinkAndKeepLaterNotesInOrder() throws {
+        let engine = CalendarEngine(cloudReadOnly: true)
+        let keys = [today, "month:2026-07", "week:2026-07-12"]
+        for key in keys {
+            engine.setDailyNote(key, "- [ ] First @project:a")
+        }
+        try check(engine)
+        for value in ["- [x] First @project:b", "- [ ] A\n    - [x] Nested", "- [ ] Main @project:c",
+                      "", "- [ ] Again due:tomorrow"] {
+            for key in keys {
+                engine.setDailyNote(key, value)
+                engine.todoFeedRefreshNow(today: today)
+                try check(engine)
+            }
+        }
+    }
+
     func testRawUTF8AndMetadataChangesCannotReuseEquivalentText() throws {
         let engine = CalendarEngine(cloudReadOnly: true)
         engine.items.events = [event("id")]

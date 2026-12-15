@@ -119,7 +119,8 @@ struct MobileCalendars: View {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(row.name).foregroundStyle(.primary)
-                                    Text("\(row.count) local items").font(.caption).foregroundStyle(.secondary)
+                                    Text(row.count == 1 ? "1 local item" : "\(row.count) local items")
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 if row.active {
@@ -131,6 +132,7 @@ struct MobileCalendars: View {
                     }
                     Button { creating = true } label: { Label("New calendar", systemImage: "plus") }
                 }
+                CalendarRecoverySection(engine: engine)
                 Section("Calendar accounts") {
                     Button { showProviders = true } label: {
                         Label("Manage calendar accounts", systemImage: "person.crop.circle.badge.plus")
@@ -164,7 +166,7 @@ struct MobileCalendars: View {
                     if let date = engine.syncMonitor.lastSyncedAt, engine.syncMonitor.cloudEnabled {
                         LabeledContent("Last successful fetch") { Text(date, style: .relative) }
                     }
-                    if engine.pendingUploadCount > 0 {
+                    if engine.syncMonitor.cloudEnabled, engine.pendingUploadCount > 0 {
                         LabeledContent("Awaiting upload", value: "\(engine.pendingUploadCount)")
                     }
                     Button {
@@ -178,7 +180,7 @@ struct MobileCalendars: View {
                             }
                         }
                     }
-                    .disabled(engine.syncMonitor.isSyncing)
+                    .disabled(!engine.syncMonitor.cloudEnabled || engine.syncMonitor.isSyncing)
                 }
                 Section("Display") {
                     NavigationLink {

@@ -69,7 +69,8 @@ extension CalendarEngine {
     /// doesn't share the running engine) — reads the entitlement + CloudKit account status.
     /// CloudKit types stay contained in CloudSync; this just re-exports the module enum.
     public static func iCloudStatus() async -> ICloudStatus {
-        await CloudSync.iCloudStatus()
+        guard !isDemoMode else { return .localOnly }
+        return await CloudSync.iCloudStatus()
     }
 
     /// A fixed anchor for a freshly created item: the current view (main) zone, resolved to a concrete
@@ -252,6 +253,7 @@ extension CalendarEngine {
     /// Only accept the revision that actually went on the wire. Acking a save
     /// while another edit is debouncing must not persist it as a remote baseline.
     func acknowledgeUploads(_ sent: [String: UploadIntent]) {
+        guard !syncMonitor.pendingCalendarRemovals.contains(activeCalendarId) else { return }
         var changed = false
         var newer = Set<String>()
         for (name, revision) in sent {

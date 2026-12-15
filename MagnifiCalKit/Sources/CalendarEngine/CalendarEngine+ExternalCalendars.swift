@@ -10,8 +10,7 @@ extension CalendarEngine {
     /// A cold launch with no network or provider login still has complete data.
     func restoreExternalCalendars() {
         let calendar = activeCalendarId
-        externalMirrors = ExternalMirrorStore(folder: calendarDir(calendar)
-            .appendingPathComponent("display-copies", isDirectory: true))
+        externalMirrors = ExternalMirrorStore(calendarID: calendar)
         syncMonitor.resumingExternalCalendars.removeAll()
         onExternalCalendarSnapshot = { [weak self] snapshot in
             guard let self, self.activeCalendarId == calendar else { return }

@@ -22,7 +22,10 @@ struct CalendarApp: App {
         /// item just sits disabled.
         private let updaterController: SPUStandardUpdaterController = {
             let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String ?? ""
-            let keyConfigured = Data(base64Encoded: key)?.count == 32 // a real EdDSA public key
+            var keyConfigured = Data(base64Encoded: key)?.count == 32 // a real EdDSA public key
+            #if DEBUG
+                if Bundle.main.bundleIdentifier == BenchStaging.previewIdentifier { keyConfigured = false }
+            #endif
             return SPUStandardUpdaterController(startingUpdater: keyConfigured,
                                                 updaterDelegate: nil, userDriverDelegate: nil)
         }()
@@ -45,11 +48,15 @@ struct CalendarApp: App {
     @State private var fileMenuUpdater = FileMenuUpdater()
 
     init() {
-        // FIRST, before anything reads preferences (the engine's registry, PrefsSync below):
-        // one-time defaults migration from the legacy dev.libirabu.calendar bundle id.
-        LegacyIdentity.migrateDefaultsIfNeeded()
         #if DEBUG
-            if CalendarEngine.demoScene == "idle" {
+            if Bundle.main.bundleIdentifier == BenchStaging.previewIdentifier {
+                do {
+                    _ = try BenchStaging.prepareMacPreview()
+                } catch {
+                    fputs("Could not open a fresh MagnifiCal preview calendar.\n", stderr)
+                    exit(1)
+                }
+            } else if CalendarEngine.demoScene == "idle" {
                 let env = ProcessInfo.processInfo.environment
                 if let directory = env["CC_DEMO_DATADIR"], !directory.isEmpty,
                    env["CC_BENCH_PAYLOAD"] == "display" {
@@ -63,6 +70,8 @@ struct CalendarApp: App {
                 }
             }
         #endif
+        // Only real calendars should inherit preferences from the previous bundle ID.
+        if !CalendarEngine.isDemoMode { LegacyIdentity.migrateDefaultsIfNeeded() }
         _engine = State(initialValue: CalendarEngine())
         // The conversation store is shared by (and retained through) both sessions below.
         let store = ConversationStore()
@@ -110,7 +119,9 @@ struct CalendarApp: App {
             CommandGroup(after: .appInfo) {
                 OpenAssistantCommand(engine: engine)
                 #if canImport(Sparkle)
-                    CheckForUpdatesButton(updater: updaterController.updater)
+                    if !CalendarEngine.isDemoMode {
+                        CheckForUpdatesButton(updater: updaterController.updater)
+                    }
                 #endif
             }
             // Remove SwiftUI's default File → New Window (⌘N). ⌘N is our "new event at the block

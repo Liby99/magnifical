@@ -1,8 +1,38 @@
-import CalendarEngine
+@testable import CalendarEngine
 import CalendarGeometry
 import XCTest
 
 final class SyntheticBenchTests: XCTestCase {
+    #if DEBUG && os(macOS)
+        @MainActor
+        func testOpeningCachedPreviewAlwaysCreatesItsOwnCalendar() throws {
+            let saved = ProcessInfo.processInfo.environment
+            defer {
+                for key in ["CC_DEMO", "CC_DEMO_DATADIR"] {
+                    if let value = saved[key] {
+                        setenv(key, value, 1)
+                    } else {
+                        unsetenv(key)
+                    }
+                }
+            }
+            let first = try BenchStaging.prepareMacPreview()
+            defer { try? FileManager.default.removeItem(at: first) }
+            let original = try Data(contentsOf: first.appendingPathComponent("data.json"))
+            unsetenv("CC_DEMO")
+            let second = try BenchStaging.prepareMacPreview()
+            defer { try? FileManager.default.removeItem(at: second) }
+            XCTAssertNotEqual(first, second)
+            XCTAssertEqual(calendarKitBaseDir().standardizedFileURL, second.standardizedFileURL)
+            XCTAssertEqual(CalendarEngine.demoScene, "idle")
+            let preview = CalendarEngine()
+            XCTAssertGreaterThanOrEqual(preview.liveItemCount, 730)
+            XCTAssertNil(preview.syncMonitor.storageIssue)
+            XCTAssertFalse(preview.syncMonitor.cloudEnabled)
+            XCTAssertEqual(try Data(contentsOf: first.appendingPathComponent("data.json")), original)
+        }
+    #endif
+
     func testFixturesAreDeterministicAndYearAware() throws {
         let dense = try BenchStaging.synthetic("dense", year: 2028)
         XCTAssertEqual(dense.events.count, 366 * 9)

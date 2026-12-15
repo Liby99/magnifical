@@ -97,6 +97,7 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     func stop() {
         engine?.syncMonitor.setRunning(.registry, false)
         engine?.syncMonitor.listDownloadBlocked = false
+        engine?.syncMonitor.pendingCalendarRemovals.removeAll()
         engine = nil
         syncEngine = nil
     }
@@ -143,6 +144,9 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
     private func enqueue(_ id: String) {
         if journal.outstanding[id] != nil {
             inbox.discard(id)
+            if let engine {
+                inbox.updateRemovalHolds(engine.syncMonitor)
+            }
             engine?.syncMonitor.listDownloadBlocked = !inbox.isEmpty && !inbox.waitingForZone
         }
         engine?.syncMonitor.registryPending = journal.outstanding.count
@@ -254,6 +258,9 @@ final class RegistrySync: NSObject, CKSyncEngineDelegate {
         }
         saveRecordCache()
         inbox.receivePage(upserts: upserts, deletes: deletes)
+        if let engine {
+            inbox.updateRemovalHolds(engine.syncMonitor)
+        }
     }
 
     private func handleSent(_ e: CKSyncEngine.Event.SentRecordZoneChanges) {

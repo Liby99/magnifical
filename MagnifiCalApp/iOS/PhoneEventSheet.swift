@@ -10,6 +10,7 @@ struct PhoneEventSheet: View {
     let boxId: String
     let theme: Theme
     let onSaved: (String) -> Void
+    var closeInline: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var editing: CalendarEntryDraft?
     @State private var removing: CalendarEntryDraft?
@@ -46,7 +47,7 @@ struct PhoneEventSheet: View {
                                 .buttonStyle(.bordered)
                                 .accessibilityIdentifier("edit-original")
                         }
-                        Button("Done", systemImage: "checkmark") { dismiss() }
+                        Button("Done", systemImage: "checkmark") { closeDetails() }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("entry-done")
@@ -179,14 +180,14 @@ struct PhoneEventSheet: View {
         }
         .sheet(isPresented: $providerEditor, onDismiss: {
             if hasSaved || !engine.itemExists(sourceId(of: boxId)) {
-                dismiss()
+                closeDetails()
             }
         }) {
             ProviderEventEditor(engine: engine, boxID: sourceId(of: boxId), onSaved: saved)
         }
         .sheet(item: $editing, onDismiss: {
             if hasSaved {
-                dismiss()
+                closeDetails()
             }
         }) { original in
             MobileEntryEditor(engine: engine, entry: original, onSave: saved)
@@ -205,6 +206,14 @@ struct PhoneEventSheet: View {
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
     }
 
+    private func closeDetails() {
+        if let closeInline {
+            closeInline()
+        } else {
+            dismiss()
+        }
+    }
+
     private func saved(_ id: String) {
         hasSaved = true
         onSaved(id)
@@ -217,7 +226,7 @@ struct PhoneEventSheet: View {
         }
         engine.undoableEdit(action)
         engine.flushPendingEdits()
-        dismiss()
+        closeDetails()
     }
 
     private func row(icon: String, _ text: String) -> some View {

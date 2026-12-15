@@ -77,11 +77,11 @@ extension CalendarEngine {
     /// MONTH-BOUNDED: it parks at the month's own day 1 / last day, so a neighbor-month
     /// spillover day can never fill the view.
     var weekBounds: (min: CGFloat, max: CGFloat) {
-        weekBounds(for: year)
+        weekBounds(for: year, month: focus)
     }
 
-    private func weekBounds(for y: Int) -> (min: CGFloat, max: CGFloat) {
-        let slots = viewport.weekSlots(year: y, month: focus)
+    private func weekBounds(for y: Int, month: Int) -> (min: CGFloat, max: CGFloat) {
+        let slots = viewport.weekSlots(year: y, month: month)
         let start = CGFloat(slots.lowerBound)
         return (start / 7, max(start, CGFloat(slots.upperBound) - viewport.weekDaysVisible) / 7)
     }
@@ -105,14 +105,15 @@ extension CalendarEngine {
     /// navigation moves it (paging, glides, drills): a full-week window (desktop) snaps to the
     /// day's whole week; a partial window (phone) centers on the day, clamped to the month-
     /// bounded travel range — so zooming back out always lands on a legal window showing `dom`.
-    func weekFor(dom: Int, in targetYear: Int? = nil) -> CGFloat {
+    func weekFor(dom: Int, in targetYear: Int? = nil, month targetMonth: Int? = nil) -> CGFloat {
         let y = targetYear ?? year
+        let m = targetMonth ?? focus
         if viewport.weekDaysVisible < 7 {
-            let slot = CGFloat(dom - 1 + firstDOW(y, focus))
-            let b = weekBounds(for: y)
+            let slot = CGFloat(dom - 1 + firstDOW(y, m))
+            let b = weekBounds(for: y, month: m)
             return clamp((slot + 0.5 - viewport.weekDaysVisible / 2).rounded() / 7, b.min, b.max)
         }
-        return CGFloat(weekOfDate(y, focus, dom))
+        return CGFloat(weekOfDate(y, m, dom))
     }
 
     /// Project the day pager's horizontal offset onto (daily.dom, daily.anim). Each day cell is `dayW`
@@ -641,14 +642,15 @@ extension CalendarEngine {
     /// to the current time, so zooming IN leans toward now (e.g. 11pm → bottom of the timeline).
     func captureZoomAnchor(pointerY: CGFloat? = nil) {
         let tl = timelineInfo(snapshot())
-        guard tl.hourH > 0 else { anim.zoomAnchorHour = nil; anim.zoomAnchorY = nil; return }
-        if tl.maxScroll >= 1 {
+        // December at the foot of the year can leave zero space below its
+        // band. The destination still has a current hour (or a noon default).
+        if tl.hourH > 0, tl.maxScroll >= 1 {
             // Week (has scroll freedom) → a real focal hour: hold the current centre hour.
             anim.zoomAnchorHour = (tlScroll + tl.viewH / 2) / tl.hourH; anim.zoomAnchorY = nil
         } else if weekContainsToday() {
             // Whole-day fit AND we're going into today's week → lean toward the current time (centred).
             anim.zoomAnchorHour = nowFrac(); anim.zoomAnchorY = nil
-        } else if let py = pointerY, py > tl.tlTop, py < tl.tlBottom {
+        } else if tl.hourH > 0, let py = pointerY, py > tl.tlTop, py < tl.tlBottom {
             // Whole-day fit, another week → anchor the hour under the cursor and keep it under the cursor.
             anim.zoomAnchorHour = (py - tl.tlTop + tl.scroll) / tl.hourH; anim.zoomAnchorY = py
         } else {

@@ -40,15 +40,19 @@ struct CalendarPhoneApp: App {
             Self.stageBenchPayload()
         }
 
-        // Constructing the engine kicks off CloudKit sync (see enableCloudSyncIfEntitled →
-        // CloudSync.startIfAccountAvailable). Cross-year flips are off on the phone for now:
-        // the month pager rubber-bands at Jan/Dec instead of flipping into the neighbor year
-        // (the year view's own flip is disabled in PhoneYearDriver by never arming its
-        // overscroll gesture).
+        // Keep the engine's edge gestures. Only a deliberate pull past the
+        // last page should change the month or year.
         let e = CalendarEngine()
-        e.monthYearFlipEnabled = false
-        e.weekMonthFlipEnabled = false // week window rubber-bands at month edges, no silent month change
-        e.dayMonthFlipEnabled = false // day paging rubber-bands at day 1 / last day, same policy
+        #if DEBUG && targetEnvironment(simulator)
+            if CalendarEngine.isDemoMode, ProcessInfo.processInfo.environment["CC_BENCH_PAYLOAD"] == "recovery" {
+                guard let old = e.createCalendar(named: "Field work") else { fatalError("Could not stage test calendar") }
+                e.beginSyncTracking()
+                e.onLocalChange = { _, _ in }
+                _ = e.createTimedEvent(year: e.year, month: 4, day: 6, startHour: 9, endHour: 10,
+                                       title: "Harbor check", color: "blue")
+                precondition(e.applyRemoteCalendars(upserts: [], deletes: [old]))
+            }
+        #endif
         e.maxZ = 3 // pinch zoom reaches every level — all four touch drivers are mounted
         e.hasDailyDashboard = false // no dashboard webview → day view is a full-width day column
         _engine = State(initialValue: e)
@@ -68,6 +72,10 @@ struct CalendarPhoneApp: App {
         do {
             #if DEBUG && targetEnvironment(simulator)
                 if spec == "resume-test-store" { return }
+                if spec == "recovery" {
+                    try BenchStaging.stageSynthetic("empty", into: dir)
+                    return
+                }
                 if spec == "display-copies" {
                     let url = docs.appendingPathComponent("bench-payloads/provider-transfer.json")
                     let packet = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
@@ -98,8 +106,7 @@ struct CalendarPhoneApp: App {
 
         var body: some View {
             GeometryReader { geo in
-                let touch = TouchLayout(safeTop: geo.safeAreaInsets.top, safeBottom: geo.safeAreaInsets.bottom)
-                PhoneCalendarView(engine: engine, bench: bench, touch: touch)
+                PhoneCalendarView(engine: engine, bench: bench, window: MobileCalendarWindow(geo))
                     .background(DisplayProbe(bench: bench).allowsHitTesting(false))
             }
             .ignoresSafeArea(.keyboard)

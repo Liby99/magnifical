@@ -178,7 +178,9 @@ extension CalendarEngine {
     /// Target month `tm` is 0-based; `td` is 1-based day-of-month.
     public func jumpToDay(_ ty: Int, _ tm: Int, _ td: Int, onLand: (() -> Void)? = nil) {
         wake()
-        let tWeek = CGFloat((firstDOW(ty, tm) + td - 1) / 7)
+        // Resolve the window against the destination. A Sunday-based full
+        // week can put a Friday outside a three- or five-day touch window.
+        let tWeek = weekFor(dom: td, in: ty, month: tm)
         cancelTween(); anim.flipAnim = nil
         anim.zTweenDone = nil; anim.weekTweenDone = nil; anim.flipDone = nil; anim.scrollTweenDone = nil
         anim.weekLandDone = nil; anim.monthLandDone = nil; anim.monthGlide = nil // supersede other jumps
@@ -335,7 +337,7 @@ extension CalendarEngine {
         }
         let m = max(0, min(11, m0))
         focus = m
-        week = CGFloat(weekOfDate(ty, m, max(1, min(daysInMonth(ty, m), dom))))
+        week = weekFor(dom: max(1, min(daysInMonth(ty, m), dom)), in: ty)
         chrome.monthResync &+= 1; chrome.weekResync &+= 1
         tweenZ(to: 2)
         pushChrome()

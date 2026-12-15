@@ -76,6 +76,10 @@ struct ExternalMirrorStore {
         !listingFailed && missingMarkers.isEmpty && failedDeletions.isEmpty
     }
 
+    init(calendarID: String) {
+        self.init(folder: calendarDir(calendarID).appendingPathComponent("display-copies", isDirectory: true))
+    }
+
     init(folder: URL) {
         self.folder = folder
         let files: [URL]

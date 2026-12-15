@@ -214,7 +214,7 @@ extension CalendarEngine {
         // noteGen (NOT editGen: a notepad keystroke must not invalidate the event/band display
         // caches) keys the todo-feed cache; the OBSERVABLE generation repaints at-rest note
         // views (the dashboard preview) immediately, without waiting for a render-loop tick.
-        caches.noteGen &+= 1
+        caches.recordNoteWrite(.scope(iso))
         noteEdits.gen &+= 1
         if NativeDashDiag.on { // per-keystroke — opt in via CC_DASH_DIAG (links 2-6 always log)
             cloudLog.notice("dnote[1-edit] key=\(iso, privacy: .public) chars=\(v.count)")

@@ -16,6 +16,27 @@ public enum BenchStaging {
 }
 
 extension BenchStaging {
+    #if DEBUG && os(macOS)
+        /// A cached preview can also be opened from Finder. Never inherit a calendar
+        /// folder from the launching shell, or fall through to a development store.
+        public static let previewIdentifier = "dev.magnifical.calendar.preview"
+
+        public static func prepareMacPreview() throws -> URL {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("MagnifiCalPreview-" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            try seedPreview(in: directory)
+            guard setenv("CC_DEMO", "idle", 1) == 0,
+                  setenv("CC_DEMO_DATADIR", directory.path, 1) == 0,
+                  calendarKitBaseDir().standardizedFileURL == directory.standardizedFileURL,
+                  ProcessInfo.processInfo.environment["CC_DEMO"] == "idle" else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return directory
+        }
+    #endif
+
     /// Reproducible, public-safe workloads. Only built on an explicit demo launch.
     public static func synthetic(_ spec: String, year: Int) throws -> PersistedState {
         var state = PersistedState(events: [], bands: [], deadlines: [])

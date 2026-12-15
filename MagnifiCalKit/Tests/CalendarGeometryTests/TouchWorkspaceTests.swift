@@ -52,6 +52,32 @@ final class TouchWorkspaceTests: XCTestCase {
         }
     }
 
+    func testStatusAreaAlreadyOutsideTheCalendarUsesTheAdjacentEdge() throws {
+        for side in [TouchWorkspace.Side.leading, .trailing] {
+            let plan = TouchWorkspace(size: CGSize(width: 382, height: 644), compactHeight: false,
+                                      hasDivision: false, activeDivision: nil, occlusions: [],
+                                      showPanel: false, systemSide: side)
+            XCTAssertTrue(plan.topBreadcrumb)
+            let actions = try XCTUnwrap(plan.actions)
+            XCTAssertEqual(actions.minX, side == .leading ? 0 : plan.calendar.maxX)
+            XCTAssertEqual(plan.calendar.width + actions.width, plan.bounds.width)
+            assertFits(plan)
+        }
+    }
+
+    func testExistingInspectorReservesSpaceOnReturnToASingleDisplay() throws {
+        for inside in [true, false] {
+            let plan = TouchWorkspace(size: inside ? CGSize(width: 669, height: 842) : CGSize(width: 382, height: 642),
+                                      compactHeight: false, hasDivision: inside, activeDivision: nil,
+                                      occlusions: [], showPanel: true, keepingInspector: true)
+            assertFits(plan)
+            XCTAssertFalse(plan.hasPermanentPanel)
+            XCTAssertEqual(plan.calendar.maxY, try XCTUnwrap(plan.accessory).minY)
+            XCTAssertGreaterThanOrEqual(plan.calendar.height, 288)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(plan.accessory).height, 192)
+        }
+    }
+
     func testBothFlatWindowsHaveNoSeam() throws {
         let flat = workspace(800, 600)
         XCTAssertEqual(flat.arrangement, .wide)
@@ -119,5 +145,71 @@ final class TouchWorkspaceTests: XCTestCase {
         XCTAssertEqual(rail.safeBottom, 0)
         XCTAssertEqual(Viewport(w: 360, h: 550, touch: rail).timelineBottom,
                        Viewport(w: 360, h: 550, touch: tall).timelineBottom + 48)
+    }
+
+    func testWeeklyNoteStaysWithTheMajorityOfTheVisibleDays() {
+        for width: CGFloat in [382, 620, 840] {
+            let vp = Viewport(w: width, h: 680, touch: TouchLayout(safeTop: 0, safeBottom: 0))
+            // Start each window between Sunday the 13th and Saturday the 19th.
+            // A window showing Thursday through Saturday still belongs to the earlier week.
+            for offset in 0 ... 6 {
+                let scene = SceneInput(z: 2, focus: 11, week: 2 + CGFloat(offset) / 7, vp: vp,
+                                       scrollY: 0, tlScroll: 0, now: Date(), year: 2026)
+                let turn = weekDashTurn(scene)
+                let majority = offset + Int(vp.weekDaysVisible) / 2 < 7 ? "2026-12-13" : "2026-12-20"
+                XCTAssertEqual(turn.p < 0.5 ? turn.fromKey : turn.toKey, majority)
+                XCTAssertEqual(vp.visibleWeekIndex(scene.week), majority == "2026-12-13" ? 2 : 3)
+            }
+        }
+    }
+
+    func testShortCalendarKeepsAllFourRowsTappableAndReclaimsTimelineSpace() throws {
+        let touch = TouchLayout(safeTop: 0, safeBottom: 21)
+        let vp = Viewport(w: 760, h: 402, touch: touch)
+        XCTAssertEqual(vp.focusedTrackHeight, 26)
+        XCTAssertEqual(focusGeom(vp).trackH, vp.focusedTrackHeight)
+        // February 2026 begins on Sunday, so day one stays in view at every level.
+        for z: CGFloat in [1, 1.5, 2, 2.5, 3] {
+            let scene = SceneInput(z: z, focus: 1, week: 0, vp: vp, scrollY: 0, tlScroll: 0,
+                                   now: Date(), year: 2026, daily: DailyState(dom: 1, frac: 1))
+            let frame = frameFor(1, scene)
+            XCTAssertEqual(frame.trackH, vp.focusedTrackHeight)
+            let timeline = timelineInfo(scene)
+            XCTAssertEqual(timeline.tlTop, vp.topPad + 4 * 26 + 18)
+            XCTAssertEqual(timeline.viewH, vp.timelineBottom - vp.topPad - 4 * Layout.trackH - 18 + 56)
+            for lane in 0 ..< 4 {
+                let event = BandEvent(id: "test", year: 2026, month: 1, track: lane, startDay: 1,
+                                      endDay: 1, title: "Harbor", color: "#204060")
+                let rect = try XCTUnwrap(bandEventRect(event, scene))
+                XCTAssertGreaterThanOrEqual(rect.h, 24)
+                let rowTop = frame.bandY + CGFloat(lane) * frame.trackH
+                XCTAssertGreaterThanOrEqual(rect.y, rowTop + 1)
+                XCTAssertLessThanOrEqual(rect.y + rect.h, rowTop + frame.trackH - 1)
+                let slot = try XCTUnwrap(bandSlotAtPoint(rect.x + rect.w / 2, rect.y + rect.h / 2, scene))
+                XCTAssertEqual(slot.track, lane)
+                XCTAssertEqual(slot.day, 1)
+                XCTAssertEqual(slot.month, 1)
+            }
+        }
+    }
+
+    func testLanesInterpolateThroughZoomAndStayAlignedDuringPageTurns() {
+        let touch = TouchLayout(safeTop: 0, safeBottom: 0, toolbarAtBottom: false)
+        let vp = Viewport(w: 535, h: 380, touch: touch)
+        XCTAssertEqual(vp.focusedTrackHeight, 33)
+        XCTAssertEqual(Viewport(w: 535, h: 380).focusedTrackHeight, Layout.trackH)
+        XCTAssertEqual(Viewport(w: 370, h: 810, touch: touch).focusedTrackHeight, Layout.trackH)
+        var scene = SceneInput(z: 0, focus: 3, week: 0, vp: vp, scrollY: 0, tlScroll: 0, now: Date(), year: 2026)
+        XCTAssertEqual(frameFor(3, scene).trackH, Layout.trackH)
+        scene.z = 0.5
+        XCTAssertEqual(frameFor(3, scene).trackH, (Layout.trackH + vp.focusedTrackHeight) / 2)
+        XCTAssertEqual(frameFor(4, scene).trackH, Layout.trackH)
+        scene.z = 1
+        XCTAssertEqual(timelineInfo(scene).viewH, 180)
+        for direction in [-1, 1] {
+            let turn = PageAnim(dir: direction, p: 0.3)
+            XCTAssertEqual(frameFor(3, scene, anim: turn).trackH, vp.focusedTrackHeight)
+            XCTAssertEqual(frameFor(3 + direction, scene, anim: turn).trackH, vp.focusedTrackHeight)
+        }
     }
 }

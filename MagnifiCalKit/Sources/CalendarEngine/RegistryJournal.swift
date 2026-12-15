@@ -54,6 +54,12 @@ struct RegistryInbox {
     private(set) var waitingForZone = false
     var isEmpty: Bool { upserts.isEmpty && deletes.isEmpty }
 
+    /// The server may acknowledge a save to an old zone while this device
+    /// is still trying to protect the pending changes in a recovery file.
+    @MainActor func updateRemovalHolds(_ monitor: SyncMonitor) {
+        monitor.pendingCalendarRemovals = deletes.subtracting([CalendarRegistry.mainId])
+    }
+
     /// Do not adopt a calendar from a partial page. The successful end of the
     /// registry zone fetch is the first point where primary order is known.
     mutating func receivePage(upserts: [CalendarMeta], deletes: [String]) {
@@ -84,9 +90,11 @@ struct RegistryInbox {
     }
 
     @MainActor mutating func apply(to engine: CalendarEngine) {
+        updateRemovalHolds(engine.syncMonitor)
         guard !waitingForZone else { return }
         if !isEmpty, engine.applyRemoteCalendars(upserts: upserts, deletes: deletes.sorted()) {
             self = RegistryInbox()
+            updateRemovalHolds(engine.syncMonitor)
         }
         engine.syncMonitor.listDownloadBlocked = !isEmpty
     }

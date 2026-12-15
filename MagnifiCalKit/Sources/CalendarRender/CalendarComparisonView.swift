@@ -87,7 +87,7 @@ public struct CalendarComparisonView: View {
                 if engine.syncMonitor.externalStoreError {
                     Label("A calendar display copy couldn’t be read or saved.", systemImage: "exclamationmark.triangle")
                 }
-                if engine.pendingUploadCount > 0 {
+                if engine.syncMonitor.cloudEnabled, engine.pendingUploadCount > 0 {
                     LabeledContent("Awaiting upload", value: String(engine.pendingUploadCount))
                 }
                 if engine.syncMonitor.cloudEnabled {

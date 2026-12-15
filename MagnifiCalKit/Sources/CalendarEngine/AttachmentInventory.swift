@@ -105,6 +105,19 @@ public extension CalendarEngine {
             }
         }
 
+        // A local recovery may hold the last reference to an attachment. Never
+        // sweep if any archived note could not be checked.
+        do {
+            for copy in try CalendarRecovery.available() {
+                let state = try copy.read().state
+                scanState(events: state.events, bands: state.bands, deadlines: state.deadlines,
+                          rich: state.rich ?? [:], dailyNotes: state.dailyNotes ?? [:],
+                          calendar: "\(copy.name) (recovery)")
+            }
+        } catch {
+            return nil
+        }
+
         // Join against the blob index: referenced blobs, then orphans (indexed, unreferenced).
         var rows: [AttachmentInventoryRow] = []
         var coveredHashes = Set<String>()

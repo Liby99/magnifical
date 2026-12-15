@@ -699,7 +699,7 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Info-macOS.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = MagnifiCal;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(MAGNIFICAL_MAC_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "MagnifiCal reads your Apple Calendar events so it can show them alongside your MagnifiCal calendar.";
 				INFOPLIST_KEY_NSCalendarsUsageDescription = "MagnifiCal reads your Apple Calendar events so it can show them alongside your MagnifiCal calendar.";
@@ -708,9 +708,10 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MAGNIFICAL_MAC_NAME = MagnifiCal;
 				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.magnifical.calendar;
-				PRODUCT_NAME = MagnifiCal;
+				PRODUCT_NAME = "$(MAGNIFICAL_MAC_NAME)";
 				SDKROOT = macosx;
 				SWIFT_VERSION = 5.0;
 			};
@@ -823,7 +824,7 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Info-macOS.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = MagnifiCal;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(MAGNIFICAL_MAC_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "MagnifiCal reads your Apple Calendar events so it can show them alongside your MagnifiCal calendar.";
 				INFOPLIST_KEY_NSCalendarsUsageDescription = "MagnifiCal reads your Apple Calendar events so it can show them alongside your MagnifiCal calendar.";
@@ -832,9 +833,10 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MAGNIFICAL_MAC_NAME = MagnifiCal;
 				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.magnifical.calendar;
-				PRODUCT_NAME = MagnifiCal;
+				PRODUCT_NAME = "$(MAGNIFICAL_MAC_NAME)";
 				SDKROOT = macosx;
 				SWIFT_VERSION = 5.0;
 			};

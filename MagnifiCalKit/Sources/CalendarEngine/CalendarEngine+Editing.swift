@@ -647,21 +647,39 @@ extension CalendarEngine {
     /// Glide the timeline scroll so the SELECTED event is fully on screen (week/day view). A timed event
     /// uses its hour span; a deadline a small window around its moment; a band needs no timeline scroll.
     func ensureSelectedEventVisible() {
-        guard level(z) >= 2, let sel = selectedId else { return }
-        let top: CGFloat, bot: CGFloat
+        guard let hours = selectedTimelineHours() else { return }
+        if viewport.touch != nil {
+            let tl = timelineInfo(snapshot())
+            if tl.hourH > 0 {
+                // A selected title flush with the viewport edge can disappear
+                // behind the header as the inspector or keyboard takes space.
+                let mid = hours.start + min(hours.end - hours.start, tl.viewH / tl.hourH) / 2
+                scrollTimelineToCenter(hour: mid)
+                return
+            }
+        }
+        scrollTimelineTo(topHour: hours.start, botHour: hours.end)
+    }
+
+    func selectedTimelineHours(visibleDayOnly: Bool = false) -> (start: CGFloat, end: CGFloat)? {
+        guard level(z) >= 2, let sel = selectedId else { return nil }
+        func visible(_ month: Int, _ day: Int) -> Bool {
+            isDayLevel ? month == focus && day == daily.dom : weekContains(month, day)
+        }
         if let e = displayEvents(for: year).first(where: { $0.id == sel }) {
             // A cross-midnight event has a slice on each day; reveal the one on the currently-focused day
             // (the segment the cursor is on), falling back to the head. A same-day event has one segment.
             let segs = timedSegments(e)
-            let seg = segs.first { $0.event.month == focus && $0.event.day == daily.dom } ?? segs[0]
-            top = seg.event.startHour; bot = seg.event.endHour
-        } else if let d = displayDeadlines(for: year)
-            .first(where: { $0.id == sel }) {
-            top = d.hour - 0.25; bot = d.hour + 0.25
-        } else {
-            return
+            let target = segs.first { $0.event.month == focus && $0.event.day == daily.dom }
+            let seg = target ?? segs.first { visible($0.event.month, $0.event.day) } ?? segs[0]
+            guard !visibleDayOnly || visible(seg.event.month, seg.event.day) else { return nil }
+            return (seg.event.startHour, seg.event.endHour)
         }
-        scrollTimelineTo(topHour: top, botHour: bot)
+        if let d = displayDeadlines(for: year).first(where: { $0.id == sel }),
+           !visibleDayOnly || visible(d.month, d.day) {
+            return (d.hour - 0.25, d.hour + 0.25)
+        }
+        return nil
     }
 
     /// Glide `tlScroll` so the hour range [topHour, botHour] fits in the timeline, preferring to show the

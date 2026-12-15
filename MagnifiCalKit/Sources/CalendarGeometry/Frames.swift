@@ -49,7 +49,7 @@ public func yearFrame(_ m: Int, _ vp: Viewport, _ scrollY: CGFloat, qx: CGFloat 
 /// month-view horizontal scroll offset (phone overflow; 0 on desktop) — pass g.monthQX.
 public func focusGeom(_ vp: Viewport, mx: CGFloat = 0, pin: CGFloat = 0,
                       monthFrac: CGFloat = 0.25) -> (x0: CGFloat, dayW: CGFloat, bandY: CGFloat, trackH: CGFloat) {
-    (Layout.labelW - mx, monthDayW(vp, pin: pin, frac: monthFrac), vp.topPad, Layout.trackH)
+    (Layout.labelW - mx, monthDayW(vp, pin: pin, frac: monthFrac), vp.topPad, vp.focusedTrackHeight)
 }
 
 /// Month-view day-cell width: the full-window width (== yearDayW) normally; squeezed left of the
@@ -84,7 +84,8 @@ private func yearToMonthFrame(_ m: Int, _ t: CGFloat, _ focus: Int, _ vp: Viewpo
     // accordion opens (year view itself never squeezes — the panel is retracted at z 0).
     return Frame(x0: lerp(yf.x0, Layout.labelW - mx, t),
                  dayW: lerp(yf.dayW, monthDayW(vp, pin: pin, frac: monthFrac), t),
-                 bandY: bandY, trackH: Layout.trackH, opacity: 1)
+                 bandY: bandY, trackH: m == focus ? lerp(yf.trackH, vp.focusedTrackHeight, t) : yf.trackH,
+                 opacity: 1)
 }
 
 private func weekFrame(_ m: Int, _ g: SceneInput) -> Frame {
@@ -98,7 +99,7 @@ private func weekFrame(_ m: Int, _ g: SceneInput) -> Frame {
         // (possibly fractional) Sunday DOM lands day-1 at LABEL_W.
         let startDOM = 1 - CGFloat(firstDOW(g.year, g.focus)) + g.week * 7
         let x0 = Layout.labelW - (startDOM - 1) * dayW
-        return Frame(x0: x0, dayW: dayW, bandY: g.vp.topPad, trackH: Layout.trackH, opacity: 1)
+        return Frame(x0: x0, dayW: dayW, bandY: g.vp.topPad, trackH: g.vp.focusedTrackHeight, opacity: 1)
     }
     let dir = m < g.focus ? -1 : 1
     let off = dir < 0 ? -Layout.monthH - 80 : g.vp.h + 80
@@ -127,7 +128,7 @@ private func monthSwipeFrame(_ m: Int, _ anim: PageAnim, _ focus: Int, _ vp: Vie
             : (dir > 0
                 ? lerp(vp.topPad, OFF_TOP, easeInOut(clamp((p - 0.5) / 0.5, 0, 1)))
                 : lerp(vp.topPad, OFF_BOT, easeInOut(p)))
-        return Frame(x0: x0, dayW: dayW, bandY: bandY, trackH: Layout.trackH, opacity: 1)
+        return Frame(x0: x0, dayW: dayW, bandY: bandY, trackH: vp.focusedTrackHeight, opacity: 1)
     }
     if m == to {
         let bandY = track
@@ -135,7 +136,7 @@ private func monthSwipeFrame(_ m: Int, _ anim: PageAnim, _ focus: Int, _ vp: Vie
             : (dir > 0
                 ? lerp(OFF_BOT, vp.topPad, easeInOut(p))
                 : lerp(OFF_TOP, vp.topPad, easeInOut(clamp(p / 0.65, 0, 1))))
-        return Frame(x0: x0, dayW: dayW, bandY: bandY, trackH: Layout.trackH, opacity: 1)
+        return Frame(x0: x0, dayW: dayW, bandY: bandY, trackH: vp.focusedTrackHeight, opacity: 1)
     }
     return Frame(x0: x0, dayW: dayW, bandY: OFF_BOT, trackH: Layout.trackH, opacity: 0)
 }
@@ -186,7 +187,7 @@ private func dayFrame(_ m: Int, _ g: SceneInput) -> Frame {
     let pan = (g.daily.anim != nil ? -CGFloat(g.daily.anim!.dir) * g.daily.anim!.p * dayW : 0) + g.daily.over
     if m == g.focus {
         let x0 = Layout.labelW - (CGFloat(g.daily.dom) - 1) * dayW + pan
-        return Frame(x0: x0, dayW: dayW, bandY: g.vp.topPad, trackH: Layout.trackH, opacity: 1)
+        return Frame(x0: x0, dayW: dayW, bandY: g.vp.topPad, trackH: g.vp.focusedTrackHeight, opacity: 1)
     }
     let off = m < g.focus ? -Layout.monthH - 80 : g.vp.h + 80
     return Frame(x0: Layout.labelW, dayW: dayW, bandY: off, trackH: Layout.trackH, opacity: 0)
@@ -235,8 +236,8 @@ func pinnedDashLeft(_ g: SceneInput) -> CGFloat? {
 
 /// Weekly-dashboard carousel state. The week window scrolls per-DAY (fractional `week`), but the
 /// dashboard shows one calendar week at a time: it rests on the MAJORITY week and transitions
-/// while the viewport's LEFT border traverses the column `weekTurnAnchor` days past the base
-/// week's Sunday — before that band p = 0 (base week at rest), past it p = 1 (next week at rest).
+/// while the centre of the viewport crosses Sunday. The week in the middle of
+/// three visible days can differ from the one in the middle of seven.
 /// The labels double as headline text (Canvas header) and identity keys (webview sub-panels).
 public struct WeekTurn: Equatable, Sendable {
     public var from: String // base week's headline ("Jul 13 – 19, 2026")
@@ -255,11 +256,17 @@ public func weekSundayIso(_ year: Int, _ focus: Int, _ startDOM: Int) -> String 
     return String(format: "%04d-%02d-%02d", s.year, s.month + 1, s.day)
 }
 
-/// Left-border day offset (days past the base Sunday) where the week turn runs: p ramps 0→1 over
-/// [anchor, anchor + 1] — 3 = the border sweeping the Wednesday column (wed→thu), which puts
-/// p = 0.5 exactly at the true visible-majority tie (3.5 days each side) and makes every rest
-/// stop show the majority week.
-private let weekTurnAnchor: CGFloat = 3
+extension Viewport {
+    /// First day offset in the one-day transition between two weekly notes.
+    fileprivate var weekTurnAnchor: CGFloat {
+        7 - (weekDaysVisible + 1) / 2
+    }
+
+    public func visibleWeekIndex(_ week: CGFloat) -> Int {
+        let base = floor(week)
+        return Int(base) + ((week - base) * 7 - weekTurnAnchor >= 0.5 ? 1 : 0)
+    }
+}
 
 public func weekDashTurn(_ g: SceneInput) -> WeekTurn {
     // Engine override: a big-fling glide CRUISES the carousel over its whole travel, a caught
@@ -280,7 +287,7 @@ public func weekDashTurn(_ g: SceneInput) -> WeekTurn {
                     to: weekRangeLabel(g.year, g.focus, s0 + 7),
                     fromKey: weekSundayIso(g.year, g.focus, s0),
                     toKey: weekSundayIso(g.year, g.focus, s0 + 7),
-                    p: clamp(o - weekTurnAnchor, 0, 1))
+                    p: clamp(o - g.vp.weekTurnAnchor, 0, 1))
 }
 
 /// "Jul 13 – 19, 2026" for the week whose Sunday is (possibly spilling) day-of-month `startDOM`.

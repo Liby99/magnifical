@@ -1,5 +1,6 @@
-// The timer starts after the local note has changed. UI, persistence and hashing
-// are outside the sample. No files or provider sessions from a real user.
+// By default the timer starts after the local note has changed. MEASURE_EDITS=1
+// includes the write and a separate repeated-edit probe. UI, persistence and
+// hashing stay outside the sample. All items and notes are synthetic.
 @testable import CalendarEngine
 import CalendarGeometry
 import CryptoKit
@@ -19,6 +20,7 @@ enum TodoFeedBench {
             exit(2)
         }
         print("stage,items,notes,tasks,projects,repeats,first_ms,median_ms,worst_ms,sha256")
+        let edits = ProcessInfo.processInfo.environment["MEASURE_EDITS"] == "1"
         for count in [250, 1000, 2500] {
             let engine = CalendarEngine(cloudReadOnly: true)
             engine.mainTz = "America/New_York"
@@ -62,8 +64,28 @@ enum TodoFeedBench {
                 ProjIndex.build(todos: todos, sources: sources, deadlines: deadlines, today: today)
             }
             for name in ["event", "occurrence", "daily"] {
-                try report("toggle-" + name, prepare: { toggle(name, engine: engine) }) {
+                let prefix = edits ? "toggle-edit-" : "toggle-"
+                try report(prefix + name, prepare: {
+                    if !edits {
+                        toggle(name, engine: engine)
+                    }
+                }) {
+                    if edits {
+                        toggle(name, engine: engine)
+                    }
                     engine.todoFeedRefreshNow(today: today)
+                }
+            }
+            if edits {
+                // An observer on the item store should not make array writeback
+                // copy every event on each successive mutation in a transaction.
+                try report("move-100") {
+                    for i in 0 ..< 100 {
+                        engine.update("event-0") { event in
+                            event.startHour = i.isMultiple(of: 2) ? 9.25 : 9
+                            event.endHour = event.startHour + 1
+                        }
+                    }
                 }
             }
         }

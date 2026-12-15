@@ -32,6 +32,15 @@ struct DisplayCaches {
     /// notepad keystroke must not invalidate the event/band caches above — but the dashboard
     /// payload (dashJSONCache) keys on (editGen, noteGen) and must see it.
     var noteGen = 0
+    /// A precise hint for the next synchronous checkbox refresh. A different
+    /// generation, multiple edits or a change to any item triggers a full diff.
+    var lastNoteWrite: (generation: Int, change: TodoNoteWrite)?
+
+    mutating func recordNoteWrite(_ change: TodoNoteWrite) {
+        noteGen &+= 1
+        lastNoteWrite = (noteGen, change)
+    }
+
     /// Bumped when the deadline-label sides must re-solve.
     var deadlineGen = 0
     /// Keyed by display year, NOT a single slot: week/day view in Jan (Dec) reads the focus year AND

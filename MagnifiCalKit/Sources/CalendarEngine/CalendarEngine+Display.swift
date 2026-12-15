@@ -861,7 +861,7 @@ extension CalendarEngine {
         // todo feed + JSON payload key on it. Without the bump, toggling an EVENT-note todo updated
         // the store but no generation — the native panel's Equatable gate saw "unchanged" and the
         // row's checkbox sat stale until an unrelated edit/sync bumped a gen minutes later.
-        caches.noteGen &+= 1
+        caches.recordNoteWrite(.item(key))
         noteEdits.gen &+= 1 // OBSERVABLE: at-rest panels repaint through Observation (no tick needed)
         schedulePersist()
     }
@@ -887,7 +887,7 @@ extension CalendarEngine {
         occ[key] = v.isEmpty ? nil : v
         rf.occurrenceNotes = occ.isEmpty ? nil : occ
         items.richById[id] = rf
-        caches.noteGen &+= 1 // same freshness contract as setNotes
+        caches.recordNoteWrite(.item(id))
         noteEdits.gen &+= 1 // observable — see setNotes
         schedulePersist() // per-occurrence note: CodeMirror-owned undo, not the calendar stack (see setNotes)
     }

@@ -77,11 +77,14 @@ public func bandEventRect(_ ev: BandEvent, _ g: SceneInput, anim: PageAnim? = ni
     if right - left < 2 {
         return nil
     }
+    // Reserve 24 pt for a title and its source badges even on the shortest
+    // touch rows. Ease the vertical gap back to 6 pt as the lanes grow.
+    let inset = clamp((f.trackH - 24) / 2, 1, 3)
     return BandRect(
         x: left,
-        y: f.bandY + CGFloat(ev.track) * f.trackH + 3, // 3px inset top/bottom (shorter band)
+        y: f.bandY + CGFloat(ev.track) * f.trackH + inset,
         w: max(2, right - left),
-        h: max(3, f.trackH - 6),
+        h: max(3, f.trackH - 2 * inset),
         clipStart: leftRaw < Layout.labelW - 0.5,
         clipEnd: rightRaw > g.vp.w + 0.5 || spillsOn, // spill continues on the next month row
         rowMonth: g.z >= 1.5 ? g.focus : ev.month

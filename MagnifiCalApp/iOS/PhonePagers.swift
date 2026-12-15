@@ -16,6 +16,37 @@ import CalendarRender
 import SwiftUI
 import UIKit
 
+/// The engine can reposition a driver while TimelineView is rendering a frame.
+/// Apply only the latest position after the view update. A replaced driver must
+/// never scroll its successor or keep an old ScrollPosition alive in the engine.
+@MainActor
+private final class PhoneScrollPin<Value> {
+    private var target: Value?
+    private var apply: ((Value) -> Void)?
+
+    func bind(_ action: @escaping (Value) -> Void) -> (Value) -> Void {
+        apply = action
+        return { [weak self] value in
+            guard let self, apply != nil else { return }
+            let scheduled = target != nil
+            target = value
+            guard !scheduled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let position = target else { return }
+                target = nil
+                apply?(position)
+            }
+        }
+    }
+
+    func cancel() { target = nil }
+
+    func unbind() {
+        cancel()
+        apply = nil
+    }
+}
+
 /// Mounts the right driver for the current zoom level.
 ///
 /// PHONE V1.4: all four levels. Year = vertical scroll with per-quarter horizontal strips;
@@ -35,7 +66,11 @@ struct PhoneDriverLayer: View {
             // swaps the moment a zoom begins.
             switch engine.chrome.level {
             case 0: PhoneYearDriver(engine: engine, vp: vp)
-            case 1: PhoneMonthDriver(engine: engine, vp: vp)
+            case 1:
+                // Each year has its own 12-page strip. A settling drag on the
+                // previous strip must never move the new year to November.
+                PhoneMonthDriver(engine: engine, vp: vp)
+                    .id(engine.chrome.year)
             case 2:
                 PhoneWeekDriver(engine: engine, vp: vp, frozen: frozen)
                     .id(engine.chrome.year * 12 + engine.chrome.focus)
@@ -61,6 +96,7 @@ struct PhoneDriverLayer: View {
 private struct PhoneYearDriver: View {
     let engine: CalendarEngine
     let vp: Viewport
+    @State private var pin = PhoneScrollPin<CGFloat>()
     @State private var pos = ScrollPosition()
     /// iOS auto-extends a ScrollView that touches the status-bar edge and compensates with a
     /// top CONTENT INSET (~59pt under a Dynamic Island). All engine mirroring + strip layout
@@ -104,7 +140,7 @@ private struct PhoneYearDriver: View {
             topInset = v
         }
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y + $0.contentInsets.top }) { _, y in
-            guard engine.viewport == vp else { return } // retired driver after a resize
+            guard engine.viewport == vp, !engine.isFlipping else { return }
             if let target = pendingRestore {
                 if abs(y - target) < 1 {
                     pendingRestore = nil // restore landed → mirror live
@@ -120,21 +156,25 @@ private struct PhoneYearDriver: View {
             }
             engine.setYearScroll(y)
         }
-        // NOTE: no begin/endYearScrollGesture here — those arm the overscroll year FLIP,
-        // which is disabled on the phone for now (edge pulls just rubber-band back).
-        .onScrollPhaseChange { _, new in
-            // An actual DRAG makes the user's offset truth. (Not .tracking — a mere touch-down
-            // grazing a freshly-mounted strip must not bless a restore that hasn't landed yet.)
+        .onScrollPhaseChange { old, new in
+            // Only a drag that begins at the edge can change the year. A tap
+            // or a fling from the middle must leave the current year intact.
+            guard engine.viewport == vp, !engine.isFlipping else { return }
             if new == .interacting {
+                pin.cancel()
                 pendingRestore = nil
+                engine.beginYearScrollGesture()
+            } else if old == .interacting {
+                engine.endYearScrollGesture()
             }
         }
         .onAppear {
             let p = $pos
             pendingRestore = engine.scrollY
             p.wrappedValue.scrollTo(y: engine.scrollY)
-            engine.onSetYearScroll = { y in p.wrappedValue.scrollTo(y: y) }
+            engine.onSetYearScroll = pin.bind { y in p.wrappedValue.scrollTo(y: y) }
         }
+        .onDisappear { pin.unbind() }
     }
 
     /// One quarter's horizontal driver: an invisible 31-day-wide strip (header + 3 month
@@ -212,6 +252,7 @@ private struct QuarterStrip: View {
 private struct PhoneMonthDriver: View {
     let engine: CalendarEngine
     let vp: Viewport
+    @State private var pin = PhoneScrollPin<Int>()
     @State private var pos = ScrollPosition()
     @State private var topInset: CGFloat = 0 // see PhoneYearDriver — same adjusted-space contract
     @State private var pendingRestore: CGFloat? // see PhoneYearDriver — same remount race
@@ -264,7 +305,9 @@ private struct PhoneMonthDriver: View {
             engine.setMonthProgress(y, pageH: pageH)
         }
         .onScrollPhaseChange { old, new in
+            guard engine.viewport == vp else { return }
             if new == .interacting { // drag only — see PhoneYearDriver
+                pin.cancel()
                 pendingRestore = nil
             }
             if new == .interacting || new == .tracking {
@@ -278,8 +321,9 @@ private struct PhoneMonthDriver: View {
             let target = CGFloat(engine.focus) * pageH
             pendingRestore = target
             p.wrappedValue.scrollTo(y: target)
-            engine.onSetMonthPage = { m in p.wrappedValue.scrollTo(y: CGFloat(m) * pageH) }
+            engine.onSetMonthPage = pin.bind { m in p.wrappedValue.scrollTo(y: CGFloat(m) * pageH) }
         }
+        .onDisappear { pin.unbind() }
         // A boundary flip changed year+focus without leaving month view — land on the new focus.
         .onChange(of: engine.chrome.monthResync) { _, _ in
             let target = CGFloat(engine.focus) * pageH
@@ -376,6 +420,7 @@ private struct DirectionalLockProbe: UIViewRepresentable {
 private struct PhoneWeekDriver: View {
     let engine: CalendarEngine
     let vp: Viewport
+    @State private var pin = PhoneScrollPin<CGPoint>()
     var frozen = false // pinch in flight — scrolling is disabled by PhoneDriverLayer
     @State private var pos = ScrollPosition()
     /// See PhoneYearDriver — the same remount race, and it BITES HARDER here: this driver
@@ -433,7 +478,9 @@ private struct PhoneWeekDriver: View {
             engine.setTlScroll(o.y)
         }
         .onScrollPhaseChange { old, new in
+            guard engine.viewport == vp else { return }
             if new == .interacting { // drag only — see PhoneYearDriver
+                pin.cancel()
                 pendingRestore = nil
             }
             if new == .interacting || new == .tracking {
@@ -442,7 +489,7 @@ private struct PhoneWeekDriver: View {
                 engine.endWeekGesture()
             }
         }
-        .onAppear {
+        .onAppear { [engine] in
             let p = $pos
             // Clamp into the strip's reachable range: a week seeded outside the month bounds
             // (any non-pinch entry path) would otherwise pin to a clamped offset that never
@@ -463,23 +510,25 @@ private struct PhoneWeekDriver: View {
             // anchor moves tlScroll every frame of the month→week zoom, and a target frozen at
             // mount would fight those pins — the strip loses, parks at the stale y (often 0),
             // and the first touch mirrors it back as "jump to 12am".
-            engine.onSetWeekScroll = { x in
-                let t = CGPoint(x: min(max(x - fdow * dayW, 0), maxX),
-                                y: min(max(engine.tlScroll, 0), maxY))
-                if pendingRestore != nil {
-                    pendingRestore = t
+            let restore = $pendingRestore
+            let move = pin.bind { t in
+                if restore.wrappedValue != nil {
+                    restore.wrappedValue = t
                 }
                 p.wrappedValue.scrollTo(x: t.x, y: t.y)
             }
-            engine.onSetTlScroll = { y in
-                let t = CGPoint(x: min(max(engine.week * 7 * dayW - fdow * dayW, 0), maxX),
-                                y: min(max(y, 0), maxY))
-                if pendingRestore != nil {
-                    pendingRestore = t
-                }
-                p.wrappedValue.scrollTo(x: t.x, y: t.y)
+            engine.onSetWeekScroll = { [weak engine] x in
+                guard let engine else { return }
+                move(CGPoint(x: min(max(x - fdow * dayW, 0), maxX),
+                             y: min(max(engine.tlScroll, 0), maxY)))
+            }
+            engine.onSetTlScroll = { [weak engine] y in
+                guard let engine else { return }
+                move(CGPoint(x: min(max(engine.week * 7 * dayW - fdow * dayW, 0), maxX),
+                             y: min(max(y, 0), maxY)))
             }
         }
+        .onDisappear { pin.unbind() }
         // A month-edge flip re-anchored focus/week — re-sync the strip to the new resting week.
         .onChange(of: engine.chrome.weekResync) { _, _ in
             let t = CGPoint(x: min(max(stripX(engine.week), 0), maxX),
@@ -504,7 +553,7 @@ private struct PhoneWeekDriver: View {
 /// Day view: an outer HORIZONTAL pager — one page per day of the focus month, native
 /// `.paging` (the phone's day column fills the grid, so page == container: the genuine
 /// iPhone-home-screen pager — half-screen commit, FAST snap, never more than one page per
-/// swipe, hard edges at day 1 / the last day) — nested with an inner vertical timeline
+/// swipe, pulling past an edge can turn the month) — nested with an inner vertical timeline
 /// ScrollView riding the focused page (PhoneMonthDriver's construction, rotated). UIKit's
 /// nested-scroll arbitration axis-locks the two natively, and each ScrollView is SINGLE-
 /// axis, so the two-axis hazards (a one-axis pin zeroing the other; a custom snap target
@@ -563,6 +612,7 @@ private struct PhoneDayDriver: View {
             engine.setDayProgress(x)
         }
         .onScrollPhaseChange { old, new in
+            guard engine.viewport == vp else { return }
             if new == .interacting { // drag only — see PhoneYearDriver
                 pendingRestore = nil
             }
@@ -598,6 +648,7 @@ private struct PhoneDayDriver: View {
 private struct DayTimelineStrip: View {
     let engine: CalendarEngine
     let vp: Viewport
+    @State private var pin = PhoneScrollPin<CGFloat>()
     @State private var pos = ScrollPosition()
     @State private var pendingRestore: CGFloat? // see PhoneYearDriver — same remount race
 
@@ -626,6 +677,7 @@ private struct DayTimelineStrip: View {
         }
         .onScrollPhaseChange { _, new in
             if new == .interacting { // drag only — see PhoneYearDriver
+                pin.cancel()
                 pendingRestore = nil
             }
         }
@@ -638,13 +690,15 @@ private struct DayTimelineStrip: View {
             // restore target (the zoom anchor moves tlScroll every frame of the week→day
             // zoom — a mount-frozen target would fight it and snap to a stale y on first
             // touch; see PhoneWeekDriver).
-            engine.onSetTlScroll = { y in
+            let restore = $pendingRestore
+            engine.onSetTlScroll = pin.bind { y in
                 let t = min(max(y, 0), maxY)
-                if pendingRestore != nil {
-                    pendingRestore = t
+                if restore.wrappedValue != nil {
+                    restore.wrappedValue = t
                 }
                 p.wrappedValue.scrollTo(y: t)
             }
         }
+        .onDisappear { pin.unbind() }
     }
 }

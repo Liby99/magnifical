@@ -220,15 +220,19 @@ public extension CalendarEngine {
         for id in deletes where id != CalendarRegistry.mainId {
             let calendars = allCalendars
             guard !calendars.isEmpty else { return false }
-            guard calendars.contains(where: { $0.id == id }) else { continue }
+            guard let deleted = calendars.first(where: { $0.id == id }) else { continue }
+            do {
+                try protectLocalEdits(in: deleted)
+            } catch {
+                return false
+            }
             if id == registry.activeId {
-                flushPendingEdits()
-                guard syncMonitor.storageIssue == nil else { return false }
                 guard let fallback = calendars.first(where: { $0.id != id })?.id
                     ?? registry.create(name: "Main")?.id else { return false }
                 switchCalendar(to: fallback, persistCurrent: false)
             }
             guard registry.remove(id) else { return false }
+            calCountCache.removeValue(forKey: id)
         }
         // A Main record returned by iCloud is a real document. Prefer it on equal
         // order, then use stable metadata instead of the order pages arrived in.

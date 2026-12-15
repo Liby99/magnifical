@@ -345,7 +345,8 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         _ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
         if readOnly || self.syncEngine !== syncEngine || engine?.cloudAccountScope == nil
-            || engine?.syncMonitor.storageIssue != nil {
+            || engine?.syncMonitor.storageIssue != nil
+            || engine?.syncMonitor.pendingCalendarRemovals.contains(zoneID.zoneName) == true {
             return nil
         } // hard block: a read-only client sends NOTHING
         let scope = context.options.scope
@@ -581,6 +582,7 @@ final class CloudSync: NSObject, CKSyncEngineDelegate {
         for saved in e.savedRecords {
             knownRecords[saved.recordID.recordName] = saved
             if saved.recordType == ExternalMirrorAsset.type, let engine,
+               !engine.syncMonitor.pendingCalendarRemovals.contains(zoneID.zoneName),
                let raw = saved["revision"] as? String, let revision = UUID(uuidString: raw) {
                 let name = saved.recordID.recordName
                 engine.externalMirrors.acknowledge(name, revision: revision)

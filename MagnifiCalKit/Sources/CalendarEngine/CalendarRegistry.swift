@@ -199,10 +199,10 @@ struct CalendarRegistry {
     }
 
     /// ── Mutations ─────────────────────────────────────────────────────────────────────────────────
-    func create(name: String) -> CalendarMeta? {
+    func create(name: String, preparedID: String? = nil) -> CalendarMeta? {
         var list = load()
         guard let last = list.map(\.order).max(), last < Int.max else { return nil }
-        let m = CalendarMeta(id: newId(), name: uniqueName(name, in: list, excluding: ""),
+        let m = CalendarMeta(id: preparedID ?? newId(), name: uniqueName(name, in: list, excluding: ""),
                              createdAt: Date(), order: last + 1)
         list.append(m)
         guard (try? save(list)) != nil else { return nil }

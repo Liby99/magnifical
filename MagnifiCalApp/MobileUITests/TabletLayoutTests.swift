@@ -141,19 +141,11 @@
                               "Requires the 11-inch M4 or M5 iPad Pro simulator")
             let full = CGRect(x: 0, y: 0, width: 1210, height: 834)
             let window = app.windows.firstMatch
-            func maximize() {
-                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.017)).doubleTap()
-                XCTAssertTrue(app.wait(for: \.frame, toEqual: full, timeout: 5))
-            }
-
-            // iPadOS can remember a different window size for each orientation.
             XCUIDevice.shared.orientation = .landscapeLeft
-            if !app.wait(for: \.frame, toEqual: full, timeout: 3) {
-                maximize()
-            }
+            restoreFullScreen(full)
             defer {
                 if app.frame != full {
-                    maximize()
+                    maximize(full)
                 }
                 rotate(.portrait)
             }
@@ -205,7 +197,7 @@
 
             // A large sheet can cover the window controls. Expand the calendar
             // first, then confirm the dashboard docks before restoring portrait.
-            maximize()
+            maximize(full)
             app.buttons["dashboard"].tap()
             XCTAssertTrue(app.otherElements["dashboard.dock"].waitForExistence(timeout: 5))
             XCTAssertTrue(heading.waitForExistence(timeout: 5))
@@ -276,11 +268,29 @@
             add(shot)
         }
 
-        private func rotate(_ orientation: UIDeviceOrientation) {
+        private func maximize(_ frame: CGRect, file: StaticString = #filePath, line: UInt = #line) {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.017)).doubleTap()
+            XCTAssertTrue(app.wait(for: \.frame, toEqual: frame, timeout: 5),
+                          "Expected full-screen \(frame), found \(app.frame)", file: file, line: line)
+        }
+
+        private func restoreFullScreen(_ expected: CGRect, file: StaticString = #filePath, line: UInt = #line) {
+            if app.wait(for: \.frame, toEqual: expected, timeout: 3) { return }
+            // iPadOS remembers a smaller landscape window across launches
+            // after the resize exercise, even when portrait starts full-screen.
+            let actual = app.frame
+            if actual.width < expected.width, actual.height <= expected.height {
+                maximize(expected, file: file, line: line)
+            } else {
+                XCTAssertEqual(actual, expected, "Unexpected window after rotation", file: file, line: line)
+            }
+        }
+
+        private func rotate(_ orientation: UIDeviceOrientation, file: StaticString = #filePath, line: UInt = #line) {
             let before = app.frame
             XCUIDevice.shared.orientation = orientation
             let after = CGRect(origin: before.origin, size: CGSize(width: before.height, height: before.width))
-            XCTAssertTrue(app.wait(for: \.frame, toEqual: after, timeout: 5))
+            restoreFullScreen(after, file: file, line: line)
         }
 
         func testNoteDraftSurvivesRotationAndSaves() throws {
@@ -383,6 +393,11 @@
             try launch("empty")
             defer { XCUIDevice.shared.orientation = .portrait }
             rotate(.landscapeLeft)
+            // A restored iPadOS window can be visible before it owns keyboard
+            // focus. Interact once with the calendar before exercising shortcuts.
+            let today = app.buttons["today"]
+            checkTarget(today, in: app.frame)
+            today.tap()
             app.typeKey("j", modifierFlags: .command)
             let dock = app.otherElements["dashboard.dock"]
             XCTAssertTrue(dock.waitForExistence(timeout: 5))
@@ -426,9 +441,9 @@
             try launch("empty")
             defer { XCUIDevice.shared.orientation = .portrait }
             let viewport = app.otherElements["calendar.viewport"]
-            let month = viewport.buttons.matching(NSPredicate(format: "label MATCHES '[A-Z][a-z]{2}'")).firstMatch
-            let week = viewport.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Wk '")).firstMatch
-            let day = viewport.staticTexts.matching(NSPredicate(format: "label MATCHES '[0-9]{1,2}'")).firstMatch
+            let month = viewport.buttons["calendar.month"]
+            let week = viewport.buttons["calendar.week"]
+            let day = viewport.staticTexts["calendar.day"]
             func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
                 viewport.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
             }
@@ -446,19 +461,21 @@
             capture("Week-in-portrait")
             point(0.53, 0.45).doubleTap()
             XCTAssertTrue(day.waitForExistence(timeout: 4))
-            let focusedDay = try XCTUnwrap(Int(day.label))
+            let focusedDay = try XCTUnwrap(day.label.split(separator: " ").last.flatMap { Int($0) })
             rotate(.landscapeLeft)
             app.buttons["dashboard"].tap()
             XCTAssertTrue(app.otherElements["dashboard.dock"].waitForExistence(timeout: 4))
-            XCTAssertEqual(Int(day.label), focusedDay)
+            XCTAssertEqual(day.label.split(separator: " ").last.flatMap { Int($0) }, focusedDay)
             XCTAssertEqual(month.label, focusedMonth)
             checkTarget(month, in: viewport.frame)
             checkTarget(week, in: viewport.frame)
             capture("Day-with-dashboard")
             point(0.76, 0.55).press(forDuration: 0.12, thenDragTo: point(0.10, 0.55))
-            XCTAssertTrue(day.wait(for: \.label, toEqual: String(focusedDay + 1), timeout: 4))
+            let next = NSPredicate(format: "identifier == %@ AND label ENDSWITH %@",
+                                   "calendar.day", ", \(focusedDay + 1)")
+            XCTAssertTrue(viewport.staticTexts.matching(next).firstMatch.waitForExistence(timeout: 4))
             point(0.42, 0.76).press(forDuration: 0.12, thenDragTo: point(0.42, 0.40))
-            XCTAssertEqual(Int(day.label), focusedDay + 1)
+            XCTAssertEqual(day.label.split(separator: " ").last.flatMap { Int($0) }, focusedDay + 1)
             viewport.pinch(withScale: 0.33, velocity: -2)
             XCTAssertTrue(day.waitForNonExistence(timeout: 4))
             XCTAssertTrue(week.exists)

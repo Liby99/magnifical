@@ -8,7 +8,12 @@ import SwiftUI
 
 /// The Year crumb is a menu that jumps between selectable years.
 public struct Breadcrumb: View {
+    public enum Labels {
+        case automatic, full, numericDay
+    }
+
     let engine: CalendarEngine
+    private let labels: Labels
     private var chrome: CalendarChrome {
         engine.chrome
     }
@@ -20,8 +25,9 @@ public struct Breadcrumb: View {
         private let textSize: CGFloat = 13
     #endif
 
-    public init(engine: CalendarEngine) {
+    public init(engine: CalendarEngine, labels: Labels = .automatic) {
         self.engine = engine
+        self.labels = labels
     }
 
     public var body: some View {
@@ -29,7 +35,7 @@ public struct Breadcrumb: View {
         // Let each touch target occupy the gap beside its label. Keep the trail's
         // normal width so a docked iPad still has room for the entire date.
         #if os(iOS)
-            let gap: CGFloat = dynamicType > .large ? 4 : 0
+            let gap: CGFloat = dynamicType > .large || labels == .full ? 4 : 0
             let inset: CGFloat = atYear && !dynamicType.isAccessibilitySize ? 18 : 12
         #else
             let gap: CGFloat = 5
@@ -61,33 +67,47 @@ public struct Breadcrumb: View {
                     .buttonStyle(.plain)
             }
             if chrome.level >= 1 {
-                // Phone (compact gutter): the 3-letter month ("Aug") — the tight trail
-                // (2026 › Aug › Wk 4 › 19) must fit the bottom capsule. Desktop keeps "August".
-                sep; crumbButton(Layout.isCompactGutter ? MONTH_NAMES[chrome.displayFocus]
-                    : MONTH_LONG[chrome.displayFocus],
-                    active: chrome.level == 1) { engine.zoomToMonth() }
+                let shorthand = labels == .automatic && Layout.isCompactGutter
+                let month = MONTH_LONG[chrome.displayFocus]
+                sep
+                crumbButton(shorthand ? MONTH_NAMES[chrome.displayFocus] : month,
+                            active: chrome.level == 1) { engine.zoomToMonth() }
+                    .accessibilityIdentifier("calendar.month")
+                    .accessibilityLabel(month)
             }
             if chrome.level >= 2 {
-                let wk = Int(chrome.week.rounded()) + 1
-                sep; crumbButton(Layout.isCompactGutter ? "Wk \(wk)" : "Week \(wk)",
-                                 active: chrome.level == 2) {
+                let wk = visibleWeekNumber
+                let shorthand = labels == .automatic && Layout.isCompactGutter
+                sep
+                crumbButton(shorthand ? "Wk \(wk)" : "Week \(wk)", active: chrome.level == 2) {
                     engine.zoomToWeek()
                 }
+                .accessibilityIdentifier("calendar.week")
+                .accessibilityLabel("Week \(wk)")
             }
             if chrome.level >= 3, let r = resolveDate(chrome.year, chrome.displayFocus, chrome.displayDom) {
-                // Phone (compact gutter): just the day number ("19") — the weekday lives in the
-                // day column's own header, and the tight trail (2026 › Aug › Wk 4 › 19)
-                // must fit the bottom capsule. Desktop keeps the full "Monday, 21st".
+                let day = "\(WD_LONG[dayOfWeek(r.year, r.month, r.day)]), \(r.day)"
+                let numeric = labels == .numericDay || (labels == .automatic && Layout.isCompactGutter)
+                let suffix = labels == .automatic ? ordinal(r.day) : ""
                 sep
-                if Layout.isCompactGutter {
-                    crumb("\(r.day)", active: true)
-                } else {
-                    crumb("\(WD_LONG[dayOfWeek(r.year, r.month, r.day)]), \(r.day)\(ordinal(r.day))",
-                          active: true)
-                }
+                crumb(numeric ? "\(r.day)" : day + suffix, active: true)
+                    .accessibilityIdentifier("calendar.day")
+                    .accessibilityLabel(Text(verbatim: day))
             }
         }
         .padding(.horizontal, inset)
+    }
+
+    private var visibleWeekNumber: Int {
+        #if os(iOS)
+            if chrome.level == 3 {
+                return weekOfDate(chrome.year, chrome.displayFocus, chrome.displayDom) + 1
+            }
+            let index = engine.viewport.visibleWeekIndex(CGFloat(chrome.week))
+            return max(1, min(weeksInMonth(chrome.year, chrome.displayFocus), index + 1))
+        #else
+            return Int(chrome.week.rounded()) + 1
+        #endif
     }
 
     private func yearLabel(atYear: Bool) -> some View {

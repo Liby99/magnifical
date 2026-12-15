@@ -1,6 +1,11 @@
 import CalendarGeometry
 import Foundation
 
+enum TodoNoteWrite {
+    case item(String)
+    case scope(String)
+}
+
 /// A value snapshot of just the feed inputs. No engine or store crosses to
 /// the background worker. The next refresh only retains its own snapshot.
 struct TodoFeedInput: Sendable {
@@ -14,8 +19,9 @@ struct TodoFeedInput: Sendable {
     let zone: String
     let today: String
     let gen: Int
-    let noteGen: Int
-    let notes: [String: String]
+    var noteGen: Int
+    var mutation: Int
+    var notes: [String: String]
     var dates: [Dates] = []
     var sources: [TodoSource] = []
     var deadlines: [Deadline] = []
@@ -43,7 +49,59 @@ final class TodoFeedCache: Sendable {
         input.today
     }
 
-    init(input: TodoFeedInput, previous: TodoFeedCache?) {
+    /// Called only when the engine can account for every generation since
+    /// this snapshot. The old snapshot may still be used by a background job.
+    func replacingNote(_ write: TodoNoteWrite, in items: CalendarItems) -> TodoFeedCache? {
+        var next = input
+        next.noteGen &+= 1
+        next.mutation &+= 1
+        switch write {
+        case let .scope(key):
+            guard let range = noteRanges[key], let old = input.notes.index(forKey: key),
+                  let i = items.dailyNotes.index(forKey: key),
+                  input.notes[old].key.utf8.elementsEqual(items.dailyNotes[i].key.utf8) else { return nil }
+            let entry = items.dailyNotes[i]
+            let parsed = CalendarEngine.parseFeedNote(key: entry.key, text: entry.value, today: today)
+            // Daily rows stay in key and line order. If the number of rows
+            // changed, let the normal builder update all following ranges.
+            guard range.count == parsed.count else { return nil }
+            next.notes = items.dailyNotes
+            return TodoFeedCache(input: next, prior: self, replacing: range, with: parsed)
+        case let .item(id):
+            // A band or deadline note can also change the project chart's
+            // bars or milestones independently of the tasks it contains.
+            guard let i = input.sources.firstIndex(where: { $0.id == id }),
+                  input.sources[i].kind == "timed",
+                  !input.sources[(i + 1)...].contains(where: { $0.id == id }) else { return nil }
+            let fields = items.richById[id]
+            next.sources[i].notes = fields?.notes
+            next.sources[i].occurrenceNotes = fields?.occurrenceNotes
+            return TodoFeedCache(input: next, previous: self, changedEvent: i)
+        }
+    }
+
+    private init(input: TodoFeedInput, prior: TodoFeedCache, replacing range: Range<Int>, with parsed: [ParsedTodo]) {
+        self.input = input
+        eventSources = prior.eventSources
+        noteRanges = prior.noteRanges
+        var keys = Set<String>()
+        for row in prior.todos[range] {
+            keys.formUnion(row.projects)
+        }
+        for row in parsed {
+            keys.formUnion(row.projects)
+        }
+        var rows = prior.todos
+        rows.replaceSubrange(range, with: parsed)
+        todos = rows
+        projects = Self.refreshProjects(keys, previous: prior.projects, rows: rows, input: input)
+    }
+
+    convenience init(input: TodoFeedInput, previous: TodoFeedCache?) {
+        self.init(input: input, previous: previous, changedEvent: nil)
+    }
+
+    private init(input: TodoFeedInput, previous: TodoFeedCache?, changedEvent: Int?) {
         self.input = input
         let prior = previous?.input.calendar == input.calendar && previous?.today == input.today ? previous : nil
         // Only note edits can use the project shortcut. A change to the
@@ -51,13 +109,16 @@ final class TodoFeedCache: Sendable {
         var noteEdit = prior?.gen == input.gen && prior?.input.zone == input.zone &&
             prior?.input.sources.count == input.sources.count && prior?.input.deadlines == input.deadlines
         var affected = Set<String>()
-        var retained = [Bool](repeating: false, count: input.sources.count)
+        var retained = [Bool](repeating: changedEvent != nil, count: input.sources.count)
         var additions: [(index: Int, task: ParsedTodo)] = []
-        for (i, source) in input.sources.enumerated() {
+        let indices = changedEvent.map { $0 ..< $0 + 1 } ?? input.sources.indices
+        for i in indices {
+            let source = input.sources[i]
             if let prior, prior.input.sources.indices.contains(i),
                source.matches(prior.input.sources[i]) {
                 retained[i] = true
             } else {
+                retained[i] = false
                 if noteEdit, let prior {
                     noteEdit = source.kind == "timed" && source.matchesContext(prior.input.sources[i])
                 }
@@ -106,6 +167,16 @@ final class TodoFeedCache: Sendable {
             origins.append(new.index)
         }
         eventSources = origins
+
+        // A single event edit leaves the sorted daily suffix and its ranges
+        // intact if the event prefix has the same length.
+        if changedEvent != nil, let prior, rows.count == prior.eventSources.count {
+            rows.append(contentsOf: prior.todos[prior.eventSources.count...])
+            noteRanges = prior.noteRanges
+            todos = rows
+            projects = Self.refreshProjects(affected, previous: prior.projects, rows: rows, input: input)
+            return
+        }
 
         // Daily and scope notes follow the event sort, in storage-key and line
         // order. Reparse the entire changed note so indentation stays correct.
