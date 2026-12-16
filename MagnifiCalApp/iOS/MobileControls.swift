@@ -193,6 +193,7 @@ struct MobileCalendars: View {
                     .accessibilityIdentifier("display-zone")
                     Toggle("Frame rate monitor", isOn: $frameRate)
                 }
+                InvitationOrganizerSection()
             }
             .navigationTitle("Calendars")
             .sheet(isPresented: $showProviders) { ProviderCalendarsView(engine: engine) }

@@ -100,7 +100,19 @@ extension BenchStaging {
             throw CocoaError(.fileWriteFileExists)
         }
         let year = Calendar(identifier: .gregorian).component(.year, from: Date())
-        let data = try JSONEncoder().encode(synthetic("display", year: year))
+        var state = try synthetic("display", year: year)
+        // Keep the invitation example out of the benchmark workloads.
+        let id = "sample-roundtable"
+        state.events.append(TimedEvent(id: id, year: year, month: 5, day: 8, startHour: 15, endHour: 16,
+                                       title: "Design roundtable", color: "blue", anchorTz: "America/New_York"))
+        let repeatRule = Repeat(kind: "weekly", until: "\(year)-12-07")
+        let rule = try JSONEncoder().encode(repeatRule)
+        state.rich = [id: RichFields(notes: """
+        Zoom link: https://zoom.us/j/9876-demo
+        Location: Studio 2, west
+        Private reminder to bring the sketchbook.
+        """, repeatJSON: String(decoding: rule, as: UTF8.self))]
+        let data = try JSONEncoder().encode(state)
         try data.write(to: dir.appendingPathComponent("data.json"), options: .withoutOverwriting)
     }
 

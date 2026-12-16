@@ -14,6 +14,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from dateutil.rrule import rrulestr
 from icalendar import Calendar, Event, vCalAddress
 
 ORGANIZER = "organizer@example.invalid"
@@ -77,7 +78,42 @@ def check_reply(original, guest, status):
     assert event["ATTENDEE"].params["PARTSTAT"] == status
 
 
+def check_weekly(directory):
+    """Parse both alternatives and expand the attachment across the DST boundary."""
+    raw = (directory / "weekly.ics").read_bytes()
+    event = event_from(raw, "REQUEST")
+    assert all(len(line) <= 75 for line in raw.split(b"\r\n"))
+    mail = PARSER.parsebytes((directory / "weekly.eml").read_bytes())
+    plain, html, part = mail.iter_parts()
+    assert plain.get_content_type() == "text/plain" and html.get_content_type() == "text/html"
+    assert str(mail["Subject"]).startswith("Updated invitation: Studio review @ Weekly from 3pm to 4pm on Monday")
+    assert part.get_filename() == "invite.ics" and part.get_payload(decode=True) == raw
+    assert event["ORGANIZER"].params["CN"] == "Jamie Bell" and address(event["ORGANIZER"]) == "host@example.invalid"
+    assert [item.params["CN"] for item in event["ATTENDEE"]] == ["Alex Lee", "Sam"]
+    assert event.decoded("SEQUENCE") == 2
+    assert str(event["LOCATION"]) == "Studio 2, west"
+    for body in (plain.get_content(), html.get_content()):
+        assert all(s in body for s in ("Studio review", "Jamie Bell", "Zoom link", str(event["LOCATION"]), "Guests"))
+        assert "confidential" not in body
+    assert "confidential" not in str(event)
+    start = event.decoded("DTSTART")
+    assert event.decoded("DTEND") - start == timedelta(hours=1)
+    excluded = {item.dt for item in event["EXDATE"].dts}
+    dates = [t for t in rrulestr(event["RRULE"].to_ical().decode(), dtstart=start) if t not in excluded]
+    assert len(dates) == 26 and all(t.weekday() == 0 and t.hour == 15 for t in dates)
+    assert dates[0] == datetime(2026, 6, 8, 19, tzinfo=timezone.utc)
+    assert dates[-1] == datetime(2026, 12, 7, 20, tzinfo=timezone.utc)
+    assert date(2026, 9, 7) not in {t.date() for t in dates}
+    # Check the embedded VTIMEZONE on its own, without the reader's IANA database.
+    zone, = Calendar.from_ical(raw).walk("VTIMEZONE")
+    embedded = zone.to_tz(lookup_tzid=False)
+    for t in dates:
+        assert t.replace(tzinfo=embedded).utcoffset() == t.utcoffset()
+    print("Verified rich text, file bytes and 26 weekly meetings across daylight saving time")
+
+
 def check(directory):
+    check_weekly(directory)
     seen_ids = set()
     replies = 0
     for kind in ("timed", "day"):

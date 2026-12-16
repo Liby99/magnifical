@@ -49,7 +49,7 @@ extension CalendarEngine {
     }
 
     /// The app's Repeat subset → RRULE (nil for "none"/unknown kinds).
-    static func icsRRule(_ rep: Repeat) -> String? {
+    nonisolated static func icsRRule(_ rep: Repeat) -> String? {
         let interval = max(1, rep.n ?? 1)
         var parts: [String]
         switch rep.kind {

@@ -20,7 +20,8 @@ if [[ "$mode" != --open || ! -d "$app" ]]; then
         -scheme MagnifiCalDebug -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$build" \
         'MAGNIFICAL_MAC_NAME=MagnifiCal Preview' \
         PRODUCT_BUNDLE_IDENTIFIER="$identifier" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- \
-        DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS= CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO build
+        DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS="$native/MagnifiCalApp/CalendarApp-Preview.entitlements" \
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO build
 fi
 test -x "$app/Contents/MacOS/MagnifiCal Preview"
 test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "$identifier"

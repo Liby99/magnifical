@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>MagnifiCal uses Apple Mail to identify the organizer and open an editable invitation with invite.ics attached. You decide whether to send it.</string>
 	<key>SUFeedURL</key>
 	<string>https://github.com/Liby99/magnifical/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>

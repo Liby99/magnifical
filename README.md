@@ -54,7 +54,7 @@ Choose the `MagnifiCalWatch` scheme and a watchOS simulator in Xcode to run the 
 
 The Google and Microsoft integrations require [installed-app client registrations and calendar permissions](MagnifiCalKit/docs/provider-calendars.md). Use Calendar accounts to select calendars and authorize changes. The provider login stays on that device. Private iCloud display copies require a signed build with the correct CloudKit container and schema. A connected device must refresh the calendar before other devices can see new changes.
 
-To [invite guests](MagnifiCalKit/docs/invitations.md), choose **Compose** to open an editable Apple Mail draft with invite.ics attached. Enter your organizer address to request RSVPs. **Review** also supports file exports and an optional outgoing mail account.
+To [invite guests](MagnifiCalKit/docs/invitations.md), enter their names and email addresses and choose **Compose**. Apple Mail opens an editable draft with the event details and invite.ics. You can invite guests to one date or the whole series. On Mac, Compose asks for permission to control Mail and checks for the attachment. **Review** also supports file exports and optional direct delivery.
 
 Run the package tests from the repository root with `swift test --package-path MagnifiCalKit`. To run the isolated mobile UI tests, select the shared `MagnifiCalPhoneDebug` scheme and an iPhone or iPad simulator in Xcode. The UI tests use a throwaway synthetic calendar. See [the benchmark guide](MagnifiCalKit/bench/PHONE.md) for reproducible motion tests.
 

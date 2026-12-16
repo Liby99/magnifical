@@ -1,8 +1,7 @@
 import CalendarGeometry
 import Foundation
 
-/// One selected local occurrence. No note, attachment, tag or provider
-/// credential is copied into a meeting invitation.
+/// Immutable snapshot of one local occurrence or an explicitly selected series.
 public struct InvitationOccurrence: Equatable, Sendable {
     public let uid: String
     public let title: String
@@ -11,6 +10,8 @@ public struct InvitationOccurrence: Equatable, Sendable {
     public let allDay: Bool
     public let singleOccurrence: Bool
     public let zone: String
+    public internal(set) var details = InvitationDetails()
+    public internal(set) var series: Repeat?
 
     public var when: String {
         let timeZone = allDay ? TimeZone.gmt : TimeZone(identifier: DeadlineTZ.iana(zone)) ?? .gmt
@@ -44,20 +45,22 @@ public struct InvitationOccurrence: Equatable, Sendable {
 }
 
 public extension CalendarEngine {
-    /// An occurrence is invited separately so a local repeat rule is never
-    /// silently expanded into an invitation for a whole series.
-    func invitationOccurrence(for boxID: String) -> InvitationOccurrence? {
+    /// Inviting a single occurrence preserves the original, date-scoped UID.
+    /// All occurrences in a series share a different, stable UID.
+    func invitationOccurrence(for boxID: String, series: Bool = false) -> InvitationOccurrence? {
         guard let draft = entryDraft(for: boxID), let source = draft.source else { return nil }
         let cal = CalendarEntryDraft.calendar
         var start = draft.start
         let key = occurrenceKey(of: boxID)
-        if draft.recurrence != nil, key.hasPrefix(source + "@") {
+        if !series, draft.recurrence != nil, key.hasPrefix(source + "@") {
             let parts = key.dropFirst(source.count + 1).split(separator: "-").compactMap { Int($0) }
             guard parts.count == 3 else { return nil }
             let base = DeadlineTZ.instant(parts[0], parts[1], parts[2], 0)
             start = base.addingTimeInterval(draft.start.timeIntervalSince(cal.startOfDay(for: draft.start)))
         }
-        let identifier = draft.recurrence == nil ? source : source + "/" + InvitationFormat.date(start)
+        let rule = series ? draft.recurrence : nil
+        let identifier = draft
+            .recurrence == nil ? source : source + "/" + (series ? "series" : InvitationFormat.date(start))
         let uid = ExternalCalendarSnapshot.opaqueID(activeCalendarId, identifier) + "@magnifical.app"
         let end = start.addingTimeInterval(draft.end.timeIntervalSince(draft.start))
         let allDay = draft.kind == .band
@@ -73,8 +76,11 @@ public extension CalendarEngine {
                 realEnd = nil
             }
         }
+        let details = InvitationDetails(notes: draft.notes, occurrenceNotes: series ? "" : occNote(source, key))
         return InvitationOccurrence(uid: uid, title: draft.title, start: realStart, end: realEnd, allDay: allDay,
-                                    singleOccurrence: draft.recurrence != nil, zone: draft.zone)
+                                    singleOccurrence: !series && draft.recurrence != nil,
+                                    zone: DeadlineTZ.concrete(draft.zone),
+                                    details: details, series: rule)
     }
 }
 
@@ -85,7 +91,12 @@ public enum InvitationError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .sender: "Enter the organizer’s email address."
+        case .sender:
+            #if os(macOS)
+                "Check your organizer email in Settings → Account → Invitation organizer."
+            #else
+                "Set your organizer email in Calendars and sync → Invitation organizer."
+            #endif
         case .recipients: "Enter valid guest email addresses, separated by commas. Leave out the organizer."
         case .subject: "Enter a single-line subject."
         case .invalidText: "Remove control characters from the invitation."
@@ -126,6 +137,25 @@ public struct InvitationMessage: Equatable, Sendable {
     public init(occurrence: InvitationOccurrence, sender: String, guests: String,
                 subject: String, body: String, location: String = "", method: Method = .request,
                 sequence: Int = 0, scope: CancellationScope = .entireMeeting, now: Date = Date()) throws {
+        try self.init(occurrence: occurrence, sender: sender, guests: guests, subject: subject, body: body,
+                      location: location, method: method, sequence: sequence, scope: scope, now: now,
+                      organizerName: nil, letter: nil)
+    }
+
+    init(
+        occurrence: InvitationOccurrence,
+        sender: String,
+        guests: String,
+        subject: String,
+        body: String,
+        location: String,
+        method: Method,
+        sequence: Int,
+        scope: CancellationScope,
+        now: Date,
+        organizerName: String?,
+        letter: InvitationLetter?
+    ) throws {
         let from = sender.trimmingCharacters(in: .whitespaces)
         guard InvitationFormat.mailbox(from) else { throw InvitationError.sender }
         let people = try InvitationFormat.guests(guests, sender: from)
@@ -145,7 +175,11 @@ public struct InvitationMessage: Equatable, Sendable {
         self.subject = cleanSubject
         let crlf = "\r\n"
         let attendee = method == .cancel ? "ATTENDEE" : "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE"
-        let participants = ["SEQUENCE:\(sequence)", "ORGANIZER:" + InvitationFormat.mailto(from)] +
+        let organizer = InvitationFormat.Guest(name: organizerName, address: from)
+        let participants = [
+            "SEQUENCE:\(sequence)",
+            "ORGANIZER" + organizer.commonName + ":" + InvitationFormat.mailto(from),
+        ] +
             people.map { attendee + $0.commonName + ":" + InvitationFormat.mailto($0.address) }
         let ics = try InvitationFormat.calendar(occurrence, now: now, body: body, location: location,
                                                 method: method, participants: participants,
@@ -158,11 +192,17 @@ public struct InvitationMessage: Equatable, Sendable {
         } else {
             sequence == 0 ? "Invitation" : "Updated invitation"
         }
-        let text = InvitationFormat.message(occurrence, prefix: prefix, location: location, body: body,
-                                            guests: people).replacingOccurrences(of: "\n", with: crlf)
+        let plain = letter?.plain ?? InvitationFormat.message(
+            occurrence,
+            prefix: prefix,
+            location: location,
+            body: body,
+            guests: people
+        )
+        let text = plain.replacingOccurrences(of: "\n", with: crlf)
         self.text = text
         let boundary = "MagnifiCal-" + UUID().uuidString
-        let fields = [
+        var fields = [
             "From: <" + from + ">",
             "To: " + addresses.map { "<" + $0 + ">" }.joined(separator: ",\r\n "),
             "Date: " + InvitationFormat.mailDate(now),
@@ -172,6 +212,12 @@ public struct InvitationMessage: Equatable, Sendable {
             " boundary=\"" + boundary + "\"", "",
             "--" + boundary, "Content-Type: text/plain; charset=UTF-8",
             "Content-Transfer-Encoding: base64", "", InvitationFormat.base64(text),
+        ]
+        if let letter {
+            fields += ["--" + boundary, "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64",
+                       "", InvitationFormat.base64(letter.html)]
+        }
+        fields += [
             "--" + boundary, "Content-Type: text/calendar; charset=UTF-8; method=" + method.rawValue + ";",
             " component=VEVENT; name=\"invite.ics\"", "Content-Disposition: inline; filename=\"invite.ics\"",
             "Content-Transfer-Encoding: base64", "", InvitationFormat.base64(ics),
@@ -204,18 +250,17 @@ enum InvitationFormat {
         if let method {
             lines.append("METHOD:" + method.rawValue)
         }
+        let times = try occurrence.calendarTimes()
+        lines += times.zone
         lines += try ["BEGIN:VEVENT", "UID:" + escape(occurrence.uid), "DTSTAMP:" + timestamp(now)]
         lines += participants
-        func value(_ date: Date) -> String {
-            occurrence.allDay ? ";VALUE=DATE:" + InvitationFormat.date(date) : ":" + InvitationFormat.timestamp(date)
-        }
-        lines.append("DTSTART" + value(occurrence.start))
-        if let end = occurrence.end {
-            lines.append("DTEND" + value(end))
-        }
+        lines += times.event
         lines.append("SUMMARY:" + title)
         if !location.isEmpty {
             try lines.append("LOCATION:" + (InvitationFormat.escape(location)))
+        }
+        if let link = occurrence.details.link {
+            lines.append("URL:" + link.absoluteString)
         }
         if !body.isEmpty {
             try lines.append("DESCRIPTION:" + (InvitationFormat.escape(body)))
@@ -268,7 +313,7 @@ enum InvitationFormat {
         }
     }
 
-    struct Guest {
+    struct Guest: Sendable {
         let name: String?
         let address: String
 

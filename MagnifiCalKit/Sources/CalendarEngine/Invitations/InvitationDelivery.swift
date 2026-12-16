@@ -121,14 +121,18 @@ public extension CalendarEngine {
               let expectedScope, expectedScope == cloudAccountScope, !cloudReadOnly else {
             throw InvitationError.disabled
         }
-        guard occurrence == invitationOccurrence(for: boxID), message.eventUID == occurrence.uid else {
+        guard occurrence == invitationOccurrence(for: boxID, series: occurrence.series != nil),
+              message.eventUID == occurrence.uid else {
             throw InvitationError.changed
         }
         guard account.usable, account.address == message.sender else { throw InvitationError.invalidSettings }
         if remember {
             try await InvitationKeychain.shared.save(account, scope: expectedScope)
         }
-        guard expectedScope == cloudAccountScope, occurrence == invitationOccurrence(for: boxID) else {
+        guard expectedScope == cloudAccountScope, occurrence == invitationOccurrence(
+            for: boxID,
+            series: occurrence.series != nil
+        ) else {
             throw InvitationError.changed
         }
         return try await invitationHistory(occurrence).deliver(message, previous: previous) {

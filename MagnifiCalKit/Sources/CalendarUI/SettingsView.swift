@@ -74,6 +74,7 @@ private struct AccountTab: View {
             if let engine = CalendarEngine.mainInstance {
                 CalendarRecoverySection(engine: engine)
             }
+            InvitationOrganizerSection()
             // Import scope banner — unmistakable: everything below configures ONLY this calendar.
             Section {
                 HStack(alignment: .top, spacing: 10) {

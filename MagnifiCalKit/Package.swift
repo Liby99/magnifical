@@ -42,7 +42,7 @@ let package = Package(
         .target(name: "CalendarEngine", dependencies: ["CalendarGeometry", "WatchCalendarCore"]),
         .target(name: "CalendarRender", dependencies: ["CalendarGeometry", "CalendarEngine"]),
         .target(name: "CalendarUI", dependencies: ["CalendarGeometry", "CalendarEngine", "CalendarRender"],
-                resources: [.copy("Resources/tutorial")]), // onboarding carousel GIFs (see TutorialView)
+                resources: [.copy("Resources/tutorial"), .copy("Resources/ComposeInvitation.applescript")]),
         .executableTarget(name: "CalendarMac", dependencies: ["CalendarUI"]),
         .executableTarget(name: "CalendarBench", dependencies: ["CalendarEngine", "CalendarGeometry", "CalendarRender"]),
         .executableTarget(name: "AssistantEvalRunner", dependencies: ["CalendarUI"]),

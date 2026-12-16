@@ -164,29 +164,101 @@
             XCTAssertTrue(app.buttons["invite-export-calendar"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.buttons["invite-export-email"].exists)
             XCTAssertFalse(app.buttons["invite-send"].exists)
-            XCTAssertTrue(app.staticTexts["invite-preview"].label.contains("Hi Alex,"))
+            let body = app.staticTexts["invite-preview"].label
+            XCTAssertTrue(body.contains("Guests:") && body.contains("Alex · alex@example.invalid"))
+            XCTAssertTrue(body.contains("When:"))
+            XCTAssertFalse(body.contains("Location:"))
             capture("Calendar attachment without an organizer")
         }
 
+        func testInvitationSeriesScopeAndUpdate() {
+            tap("new-event")
+            title("Seminar")
+            if !app.buttons["entry-repeat"].firstMatch.isHittable {
+                app.collectionViews.firstMatch.swipeUp()
+            }
+            tap("entry-repeat")
+            tap("Weekly")
+            tap("entry-save")
+            find("Seminar")
+            tap("invite-guests")
+            let recipient = app.descendants(matching: .any)["invite-to"].firstMatch
+            XCTAssertTrue(recipient.waitForExistence(timeout: 6))
+            recipient.tap()
+            recipient.typeText("Jamie <jamie@example.invalid>")
+            capture("Invite to a series")
+            tap("This date")
+            tap("invite-review")
+            let preview = app.staticTexts["invite-preview"].firstMatch
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            XCTAssertFalse(preview.label.contains("Weekly"))
+            tap("invite-back")
+            tap("Entire series")
+            tap("invite-review")
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            XCTAssertTrue(preview.label.contains("Weekly"))
+            XCTAssertTrue(preview.label.contains("jamie@example.invalid"))
+            tap("invite-back")
+            tap("invite-options")
+            tap("invite-action")
+            tap("Updated invitation")
+            tap("Done")
+            tap("invite-review")
+            XCTAssertTrue(app.alerts["Check invitation"].waitForExistence(timeout: 5))
+            app.alerts["Check invitation"].buttons["OK"].tap()
+            XCTAssertTrue(recipient.exists)
+        }
+
         func testInvitationReviewAndExport() {
+            // A device-local organizer set once, outside the guest sheet.
+            app.terminate()
+            app.launchArguments += ["-ios.development.invitation.organizerEmail", "owner@example.invalid",
+                                    "-ios.development.invitation.organizerName", "Jamie Bell"]
+            app.launch()
             tap("new-event")
             title("Ferry")
+            let note = app.textViews["note-text"].firstMatch
+            // A full-height form swipe can start inside the SE keyboard. Start
+            // in the visible part of the form, below the navigation buttons.
+            if !note.exists || !note.isHittable {
+                let form = app.collectionViews.firstMatch
+                let keyboard = app.keyboards.firstMatch
+                let top = max(form.frame.minY, app.buttons["entry-save"].frame.maxY)
+                let bottom = keyboard.exists ? min(form.frame.maxY, keyboard.frame.minY) : form.frame.maxY
+                let anchor = app.coordinate(withNormalizedOffset: .zero)
+                // XCTest's reported keyboard frame excludes the suggestion bar.
+                let dx = form.frame.minX + form.frame.width * 0.2 - app.frame.minX
+                let startY = top + (bottom - top) * 0.7
+                let start = anchor.withOffset(CGVector(dx: dx, dy: startY - app.frame.minY))
+                let end = anchor.withOffset(CGVector(dx: dx, dy: top + 18 - app.frame.minY))
+                for _ in 0 ..< 3 {
+                    start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+                    if note.exists, note.isHittable { break }
+                }
+            }
+            XCTAssertTrue(note.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            note.tap()
+            note.typeText("Location: Pier 2\nPrivate reminder to buy tickets.")
             tap("entry-save")
             find("Ferry")
             tap("invite-guests")
-            for (id, text) in [("invite-from", "owner@example.invalid"),
-                               ("invite-to", "guest@example.invalid"),
-                               ("invite-message", "Meet by the pier.")] {
-                let field = app.descendants(matching: .any)[id].firstMatch
-                XCTAssertTrue(field.waitForExistence(timeout: 5))
-                field.tap()
-                field.typeText(text)
+            let field = app.descendants(matching: .any)["invite-to"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            for key in ["invite-from", "invite-subject", "invite-message", "invite-configure-server"] {
+                XCTAssertFalse(app.descendants(matching: .any)[key].firstMatch.exists)
             }
+            XCTAssertFalse(app.textFields["Location"].exists)
+            field.tap()
+            field.typeText("Alex Chen <guest@example.invalid>")
+            capture("Guests only")
             tap("invite-review")
             XCTAssertTrue(app.buttons["invite-export-calendar"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["invite-export-email"].exists)
             XCTAssertFalse(app.buttons["invite-send"].exists)
-            XCTAssertTrue(app.staticTexts["invite-preview"].label.contains("Meet by the pier."))
+            let body = app.staticTexts["invite-preview"].label
+            XCTAssertTrue(body.contains("Location:") && body.contains("Pier 2"))
+            XCTAssertTrue(body.contains("Jamie Bell – organizer") && body.contains("Alex Chen"))
+            XCTAssertFalse(body.contains("Private reminder"))
             capture("Invitation review")
             for kind in ["calendar", "email"] {
                 tap("invite-export-" + kind)

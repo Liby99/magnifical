@@ -22,7 +22,7 @@
             }
             mail.setToRecipients(draft.recipients)
             mail.setSubject(draft.subject)
-            mail.setMessageBody(draft.body, isHTML: false)
+            mail.setMessageBody(draft.html ?? draft.body, isHTML: draft.html != nil)
             mail.addAttachmentData(draft.attachment, mimeType: "text/calendar", fileName: InvitationMailDraft.filename)
             return mail
         }

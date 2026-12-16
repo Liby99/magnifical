@@ -101,6 +101,9 @@ public enum PrefKeys {
         static let storePrefix = ""
     #endif
 
+    public static let invitationAddress = storePrefix + "invitation.organizerEmail"
+    public static let invitationName = storePrefix + "invitation.organizerName"
+
     /// Apple Calendar import (see +AppleImport). Each MagnifiCal calendar subscribes to its OWN external
     /// calendars, so the enabled-state + selected ids are keyed per calendar id via these helpers.
     public static func appleEnabled(_ calendarId: String) -> String {

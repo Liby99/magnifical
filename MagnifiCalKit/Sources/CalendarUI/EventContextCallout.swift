@@ -44,6 +44,12 @@ struct EventMenuOverlay: ViewModifier {
     /// Window coords → this content's anchor space (CalendarView supplies the catcher conversion).
     var todoAnchor: (CGPoint) -> CGRect = { CGRect(x: $0.x - 2, y: $0.y - 2, width: 4, height: 4) }
 
+    private struct InvitationTarget: Identifiable {
+        let id: String
+    }
+
+    @State private var inviting: InvitationTarget?
+
     private var shown: Binding<Bool> {
         Binding<Bool>(get: { ui.eventMenu != nil }, set: {
             (v: Bool) in if !v {
@@ -89,7 +95,14 @@ struct EventMenuOverlay: ViewModifier {
             }
         }
         a.exportICS = { Self.exportICS(engine: engine, boxId: id) }
-        a.email = { Self.emailEvent(engine: engine, boxId: id) }
+        a.email = {
+            if engine.isImported(id) {
+                Self.emailImportedCopy(engine: engine, boxId: id)
+            } else {
+                // The clicked occurrence can differ from the drawer's selection.
+                inviting = InvitationTarget(id: id)
+            }
+        }
         a.delete = {
             if let t = engine.deleteTargetForSelection() {
                 ui.requestDelete(id: t.id, occKey: t.occKey, recurring: t.recurring,
@@ -137,6 +150,9 @@ struct EventMenuOverlay: ViewModifier {
                                     clipKind: readClip()?.kind, actions: eventActions(menu.id))
             }
         }
+        .sheet(item: $inviting) { target in
+            InvitationComposer(engine: engine, boxID: target.id, openMail: InvitationMailService.compose)
+        }
         .popover(isPresented: spaceShown,
                  attachmentAnchor: .rect(.rect(ui.spaceMenu?.anchor ?? .zero)),
                  arrowEdge: .trailing) {
@@ -165,7 +181,7 @@ struct EventMenuOverlay: ViewModifier {
         }
     }
 
-    /// ── Export / email (Apple Mail via NSSharingService) ──
+    /// Full calendar export stays separate from the guest-safe attachment.
     private static func icsFileName(engine: CalendarEngine, boxId: String) -> String {
         let src = sourceId(of: boxId)
         let title = engine.event(src)?.title ?? engine.band(src)?.title ?? engine.deadline(src)?.title ?? "event"
@@ -184,8 +200,8 @@ struct EventMenuOverlay: ViewModifier {
         }
     }
 
-    static func emailEvent(engine: CalendarEngine, boxId: String) {
-        guard let ics = engine.icsText(for: boxId) else { return }
+    private static func emailImportedCopy(engine: CalendarEngine, boxId: String) {
+        guard engine.isImported(boxId), let ics = engine.icsText(for: boxId) else { return }
         let name = icsFileName(engine: engine, boxId: boxId)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         guard (try? Data(ics.utf8).write(to: tmp)) != nil,
@@ -271,7 +287,7 @@ struct EventContextCallout: View {
             }
             Divider().padding(.vertical, 3)
             row("Export .ics…", icon: "square.and.arrow.up", key: nil, action: actions.exportICS)
-            row("Email Event…", icon: "envelope", key: nil, action: actions.email)
+            row(imported ? "Email a copy…" : "Invite guests…", icon: "envelope", key: nil, action: actions.email)
             Divider().padding(.vertical, 3)
             row(imported ? "Hide" : "Delete", icon: imported ? "eye.slash" : "trash", key: "⌫",
                 destructive: true, action: actions.delete)

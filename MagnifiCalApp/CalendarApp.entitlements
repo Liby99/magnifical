@@ -30,5 +30,7 @@
 	     NSCalendarsFullAccessUsageDescription usage string in the generated Info.plist. -->
 	<key>com.apple.security.personal-information.calendars</key>
 	<true/>
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
 </dict>
 </plist>
